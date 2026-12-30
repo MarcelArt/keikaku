@@ -1,8 +1,23 @@
 # 04 · ERD parser
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [02](02-foundation.md) and `src/colour.rs` from [03](03-theme-core.md) · Used by: [06](06-layout-and-routing.md) and every step that shows a diagram
+
+## Result
+
+`erd::parse` and `DiagramKind::of` work as described below. Both samples and all 112 `.eraserdiagram` files on the owner's machine, most of them old versions kept by the code editor, parse without problems.
+
+Where the tables below leave a choice, the parser does this:
+
+- A name without quotes has letters, digits, `_` and `-`, and does not start with `-`. All other ASCII characters need quotes. Letters of other languages do not.
+- `name_span` includes the quotes. For an entity that a relationship names before its declaration, it is the one in the declaration.
+- Attributes that only a relationship names come after the declared ones.
+- A statement ends with its line, so `{` and `]` must stand on the line of the name. A quote without a second one on its line quotes nothing.
+- A line that makes no sense but opens a brace is skipped up to the closing brace, as one mistake.
+- Values match in any case, like keywords, so `color: Blue` is a colour.
+- A `legend` without its closing brace gives `This legend needs a closing }.`
+- Problems are in the order of the code. Braces, dots, colons and the text of a `title` have no token.
 
 ## Goal
 

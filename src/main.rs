@@ -1,6 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod colour;
+#[cfg_attr(not(test), expect(dead_code, reason = "step 08 uses it"))]
+mod diagram_kind;
+#[cfg_attr(not(test), expect(dead_code, unused_imports, reason = "steps 06 to 08 use it"))]
+mod erd;
 // Only the tests use it so far. Step 08 opens files, and then has to remove this attribute.
 #[cfg_attr(not(test), expect(dead_code))]
 mod kei;

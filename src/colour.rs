@@ -99,7 +99,7 @@ pub enum NamedColour {
     Gray,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "steps 04, 14 and 15 use it"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "only `erd` uses it so far"))]
 impl NamedColour {
     pub const ALL: [NamedColour; 9] = [
         Self::Red,
@@ -136,13 +136,13 @@ impl NamedColour {
 
 /// A colour as written in a diagram's code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "step 04 uses it"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "only `erd` uses it so far"))]
 pub enum Colour {
     Named(NamedColour),
     Hex(Hex),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "step 04 uses it"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "only `erd` uses it so far"))]
 impl Colour {
     /// Reads a name such as `blue`, or a code such as `#1e66f5`.
     pub fn parse(text: &str) -> Option<Colour> {
