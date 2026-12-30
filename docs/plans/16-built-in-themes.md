@@ -6,6 +6,8 @@
 
 ## Result
 
+**Changed in [step 19](19-packages-and-releases.md):** Modus is no longer included, because Keikaku is under the MIT licence and Modus under GPL-3.0-or-later. The menu offers the default theme and 22 others, and the numbers below are those from before.
+
 The Theme menu offers the default theme and 23 others. Monokai Pro is left out until the owner decides. Every theme was photographed in the real app on Linux, in both modes, with all nine named colours in the picture. Selenized, Catppuccin and Night Owl were compared with their projects' own screenshots: the colours that appear in those match, except that Night Owl's pictures show none of its reds, yellows and greens. The mouse does not work in the virtual desktop, so choosing and scrolling are covered by UI tests only.
 
 - `text` has less than 4.5:1 in three variants: Solarized Light (4.13 on `background`, 3.64 on `panel`), Solarized Dark (4.11 on `panel`) and Tokyo Night Day (3.99 on `panel`).
@@ -64,7 +66,7 @@ Copy colours from these files. **Never fill in a colour from memory.** `R/` stan
 | Selenized (Light / Dark) | MIT | `R/jan-warchol/selenized/master/the-values.md` | Use the sRGB column |
 | Melange (Light / Dark) | MIT | `R/savq/melange-nvim/master/lua/melange/palettes/light.lua`, `…/dark.lua` | No orange. Purple and pink share one colour |
 | PaperColor (Light / Dark) | MIT | `R/NLKNguyen/papercolor-theme/master/colors/PaperColor.vim` | Light starts at line 36, dark at 128. Names mislead in dark: `color09` is described as red but is green. Choose by eye |
-| Modus (Operandi / Vivendi) | GPL-3.0-or-later | `R/protesilaos/modus-themes/main/modus-themes.el` | Operandi starts at line 771, Vivendi at 2078. See the [open decision](00-README.md#open-decisions) on the app's licence |
+| Modus (Operandi / Vivendi) | GPL-3.0-or-later | `R/protesilaos/modus-themes/main/modus-themes.el` | Operandi starts at line 771, Vivendi at 2078. Removed in [step 19](19-packages-and-releases.md) because of its licence |
 | **Monokai Pro** (Light / Dark) | **Proprietary** | – | **Do not add it yet.** <https://monokai.pro/license> says it "may not be sub-licensed, resold, or redistributed". Waits for the owner's [decision](00-README.md#open-decisions) |
 
 ### 2. Filling the fifteen keys

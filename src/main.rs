@@ -23,6 +23,10 @@ pub const APP_ID: &str = "art.bangmarcel.keikaku";
 
 fn main() {
     let mut paths = std::env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>();
+    if paths.first().is_some_and(|first| first.as_os_str() == "--version") {
+        println!("keikaku {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // `AllAssets` holds every Lucide icon, because diagrams can name any of them.
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     // Files from Finder arrive this way instead of as arguments, at the start and at any time later.

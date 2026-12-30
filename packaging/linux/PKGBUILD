@@ -1,0 +1,19 @@
+# Packs the program that the release workflow has already built.
+pkgname=keikaku
+pkgver=${KEIKAKU_VERSION:?}
+pkgrel=1
+pkgdesc="Draw diagrams by writing code"
+arch=(x86_64)
+url="https://github.com/MarcelArt/keikaku"
+license=(MIT)
+depends=(gcc-libs glibc fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland)
+optdepends=("xdg-desktop-portal-impl: dialogs for opening and saving")
+options=(!strip !debug)
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 target/release/keikaku "$pkgdir/usr/bin/keikaku"
+    install -Dm644 packaging/linux/art.bangmarcel.keikaku.desktop -t "$pkgdir/usr/share/applications/"
+    install -Dm644 packaging/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/art.bangmarcel.keikaku.svg"
+    install -Dm644 LICENSE THIRD-PARTY-NOTICES.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

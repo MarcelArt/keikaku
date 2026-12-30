@@ -34,14 +34,13 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 16 | ✅ Done | [Built-in themes](16-built-in-themes.md) | The theme menu offers the themes from the agreed list | 03, 11 |
 | 17 | ✅ Done | [Custom themes](17-custom-themes.md) | Duplicate a theme, edit its file and watch the app change | 16 |
 | 18 | ✅ Done | [Export](18-export.md) | SVG and PNG of one diagram or the whole canvas, and copy as PNG | 13 |
-| 19 | To do | [Packages and releases](19-packages-and-releases.md) | A version tag publishes for pacman, apt, Windows and macOS | 18 |
+| 19 | ✅ Done | [Packages and releases](19-packages-and-releases.md) | A version tag publishes for pacman, apt, Windows and macOS | 18 |
 
 ## Open decisions
 
-These need the owner. Neither blocks the steps before the one named.
+These need the owner.
 
 1. **Monokai Pro (step 16).** Its licence forbids redistribution, so step 16 leaves it out until the owner decides. Every other theme on the list is included.
-2. **The app's own licence (step 19).** Modus is published under GPL-3.0-or-later. Whether using its colours binds the app is unclear; choosing GPL-3.0-or-later for Keikaku removes the question.
 
 ## Rules for every step
 

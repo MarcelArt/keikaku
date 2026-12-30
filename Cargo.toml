@@ -3,6 +3,9 @@ name = "keikaku"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
+description = "Draw diagrams by writing code"
+license = "MIT"
+repository = "https://github.com/MarcelArt/keikaku"
 
 [dependencies]
 anyhow = "1"
@@ -24,8 +27,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dev-dependencies]
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
+
+# Never add `panic = "abort"`: `layout::arrange` catches a panic of `elkrs` and uses plain rows.
+[profile.release]
+strip = true
+lto = "thin"
 
 # The interface is too slow to use without optimisation, so its crates always get it.
 [profile.dev.package]
@@ -39,3 +50,20 @@ gpui-kit-assets = { opt-level = 3 }
 "harfrust@0.12.0" = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
+
+# The release workflow makes the Debian package with `cargo deb --no-build`. `$auto` finds the linked
+# libraries. The app loads some of the others only while it runs.
+[package.metadata.deb]
+maintainer = "MarcelArt"
+copyright = "2026, MarcelArt"
+extended-description = "Entity relationship diagrams from code, several of them on one canvas, with themes and export."
+section = "graphics"
+depends = "$auto, libvulkan1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1"
+recommends = "xdg-desktop-portal"
+assets = [
+    ["target/release/keikaku", "usr/bin/", "755"],
+    ["packaging/linux/art.bangmarcel.keikaku.desktop", "usr/share/applications/", "644"],
+    ["packaging/icon.svg", "usr/share/icons/hicolor/scalable/apps/art.bangmarcel.keikaku.svg", "644"],
+    ["LICENSE", "usr/share/licenses/keikaku/", "644"],
+    ["THIRD-PARTY-NOTICES.md", "usr/share/licenses/keikaku/", "644"],
+]

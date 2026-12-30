@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- An entity at the "many" end of a relationship, in the colours of the default theme's dark variant. -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#161616" stroke="#353535" stroke-width="12"/>
+  <path d="M168 584 H448 M312 584 L448 480 M312 584 L448 688 M224 504 V664" fill="none" stroke="#eeeeee" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M448 384 V320 A64 64 0 0 1 512 256 H800 A64 64 0 0 1 864 320 V384 Z" fill="#eeeeee"/>
+  <path d="M448 428 H864 V704 A64 64 0 0 1 800 768 H512 A64 64 0 0 1 448 704 Z" fill="#eeeeee"/>
+  <path d="M540 536 H772 M540 652 H680" fill="none" stroke="#161616" stroke-width="56" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Keikaku
+Comment=Draw diagrams by writing code
+Exec=keikaku %F
+Icon=art.bangmarcel.keikaku
+Terminal=false
+Categories=Graphics;
+StartupWMClass=art.bangmarcel.keikaku

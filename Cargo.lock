@@ -4064,6 +4064,7 @@ dependencies = [
  "async-channel",
  "dirs 6.0.0",
  "elkrs",
+ "embed-resource",
  "gpui-kit",
  "lsp-types",
  "notify",

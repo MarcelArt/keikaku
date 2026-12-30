@@ -296,7 +296,7 @@ async fn the_themes_open_at_the_current_one(cx: &mut TestAppContext) {
     // Rows that the Tab key reaches come into view.
     press("tab", window, cx);
     assert!(focused("theme-Keikaku", window, cx) && in_view("theme-Keikaku", cx));
-    (0..15).for_each(|_| press("tab", window, cx));
+    (0..14).for_each(|_| press("tab", window, cx));
     assert!(focused("theme-Nightfox", window, cx) && in_view("theme-Nightfox", cx));
     press("enter", window, cx);
     cx.update(|cx| assert_eq!(saved(cx).theme, "Nightfox"));

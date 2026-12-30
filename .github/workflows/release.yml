@@ -1,0 +1,216 @@
+# Builds Keikaku for Linux, Windows and macOS.
+# A pushed tag `v1.2.3` also publishes it (`just release 1.2.3` makes that tag): the Linux packages on
+# Forgejo, and the rest as a GitHub release. Started by hand from the Actions tab, it only builds,
+# leaving the files as artifacts.
+# Publishing needs the secret FORGEJO_TOKEN, which may read and write packages, and belongs to the user
+# in the variable FORGEJO_OWNER.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml."
+            exit 1
+          fi
+
+  linux:
+    name: Linux (program and Debian package)
+    needs: version
+    runs-on: ubuntu-latest
+    # The program needs a C library at least as new as the one here, so this is an old one. It also runs
+    # on Ubuntu 24.04 and Arch.
+    container: debian:12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install system libraries
+        run: |
+          apt-get update
+          apt-get install -y build-essential curl ca-certificates git pkg-config libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig1-dev libfreetype-dev libvulkan-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: cargo install cargo-deb --locked
+      - run: cargo deb --no-build --output dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-debian
+          path: dist/*.deb
+          if-no-files-found: error
+      # Only for the next job.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program
+          path: target/release/keikaku
+          retention-days: 1
+          if-no-files-found: error
+
+  arch:
+    name: Linux (Arch package)
+    needs: [version, linux]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: target/release
+      # `makepkg` refuses to run as root. It would also look for the libraries that the program needs,
+      # but packing works without them.
+      - name: Pack the program
+        env:
+          KEIKAKU_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          useradd --create-home builder
+          chown -R builder .
+          cd packaging/linux
+          runuser -u builder -- env HOME=/home/builder PKGDEST="$PWD/../../dist" makepkg --nodeps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Zip the program
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target/release/keikaku.exe, LICENSE, THIRD-PARTY-NOTICES.md `
+            -DestinationPath "dist/keikaku-${{ needs.version.outputs.version }}-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS
+    needs: version
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: ./packaging/macos/bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  # Every part may run again for the same version, because one of the two uploads can fail alone.
+  publish:
+    name: Publish release
+    if: github.ref_type == 'tag'
+    needs: [linux, arch, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      # This comes first, so that a failed upload leaves no version that is announced but incomplete.
+      - name: Upload the Linux packages
+        env:
+          FORGEJO_OWNER: ${{ vars.FORGEJO_OWNER || 'MarcelArt' }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: ./packaging/linux/publish.sh
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.dmg --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.dmg \
+              --title "Keikaku ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          fi
+
+  # Installs with the commands from README.md, so change both together.
+  check:
+    name: Check the installation (${{ matrix.image }})
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", archlinux]
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install with apt
+        if: startsWith(matrix.image, 'debian')
+        run: |
+          apt-get update && apt-get install -y sudo curl ca-certificates
+          sudo curl -fsSLo /etc/apt/keyrings/keikaku.asc https://repos.bangmarcel.art/api/packages/MarcelArt/debian/repository.key
+          echo "deb [signed-by=/etc/apt/keyrings/keikaku.asc] https://repos.bangmarcel.art/api/packages/MarcelArt/debian stable main" | sudo tee /etc/apt/sources.list.d/keikaku.list
+          sudo apt update && sudo apt install -y keikaku
+      - name: Install with pacman
+        if: matrix.image == 'archlinux'
+        run: |
+          pacman-key --init && pacman-key --populate
+          pacman -Syu --noconfirm sudo
+          cat >> /etc/pacman.conf <<'END'
+          [MarcelArt.apps.repos.bangmarcel.art]
+          SigLevel = Required
+          Server = https://repos.bangmarcel.art/api/packages/MarcelArt/arch/apps/$arch
+          END
+          curl -fsSLo keikaku.gpg https://repos.bangmarcel.art/api/packages/MarcelArt/arch/repository.key
+          sudo pacman-key --add keikaku.gpg
+          sudo pacman-key --lsign-key 'MarcelArt@noreply.repos.bangmarcel.art'
+          sudo pacman -Syu --noconfirm keikaku
+      - name: Run the installed program
+        run: |
+          installed=$(keikaku --version)
+          echo "$installed"
+          [[ "$installed" == "keikaku ${{ needs.version.outputs.version }}" ]]

@@ -1,8 +1,35 @@
 # 19 · Packages and releases
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [18](18-export.md)
+
+## Result
+
+Everything that builds, packs and publishes Keikaku is there, and the Linux part was tried on this machine. **Nothing was pushed, tagged or published.** The workflow itself, the Windows zip, the macOS disk image and uploading to the real Forgejo are untested.
+
+What was tried here:
+
+- The Linux program was built once in `debian:12`. It needs a C library of version 2.35 or newer, and runs on Debian 12, Ubuntu 24.04 and Arch, where `ldd` finds every library. It also opens its window here, in a virtual desktop.
+- `publish.sh` and the commands from the README ran unchanged against a trial Forgejo 17.0.5, the version of `repos.bangmarcel.art`, in a private network of containers. Version 0.0.9 was installed on all three systems, and `pacman -Syu` and `apt upgrade` moved it to 0.1.0. The second upload changed nothing and succeeded, and a wrong token stopped the script. The commands of the `check` job passed there too.
+- Forgejo answers 409 for an Arch package that exists already, as it does for Debian, so the script did not need to change.
+
+What the owner still has to do:
+
+1. Create the repository `MarcelArt/keikaku` on GitHub and push. The CI has never run, so Windows and macOS are unchecked.
+2. Save the secret `FORGEJO_TOKEN`, a token of `MarcelArt` that may read and write packages. The variable `FORGEJO_OWNER` is only needed if it is someone else.
+3. Start the release workflow by hand once. It builds everything and publishes nothing. Try the zip and the disk image, or call them untested.
+4. Install the Arch package from the artifacts, and look at the icon in the application menu and at the file dialogs.
+5. Release with `just release 0.1.0`. This is public. The `check` job then installs from the real repositories.
+
+What differs from the design below:
+
+- The app is under the MIT licence, which the owner chose. The Modus theme was removed for this, because it is under GPL-3.0-or-later. It is still in the older commits, together with its licence.
+- `THIRD-PARTY-NOTICES.md` now also names the fonts and the icons, because the packages contain them. The zip and the disk image contain both licence files too. The licences of the Rust crates are not collected.
+- `Info.plist` names `.kei` files, or Finder would never offer the app for one. On Linux, `.kei` has no file type of its own yet, so a file manager does not offer Keikaku by itself.
+- The icon was drawn for this step, from an entity and a relationship in the colours of the default theme. The owner has not seen it yet. `just icons` makes the other files from `packaging/icon.svg`.
+- `PKGBUILD` names the licence itself instead of reading it from a variable.
+- On Windows, `keikaku --version` shows nothing in a terminal, because the release build has no console.
 
 ## Goal
 

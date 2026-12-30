@@ -341,30 +341,6 @@ Licence: MIT.
 | `pink` | `b.magenta` |
 | `gray` | `a.com` |
 
-## Modus
-
-Light is Operandi, dark is Vivendi. Licence: GPL-3.0-or-later.
-
-- [`protesilaos/modus-themes`](https://github.com/protesilaos/modus-themes), commit `7cbbc4ed0dd5`: [`modus-themes.el`](https://github.com/protesilaos/modus-themes/blob/7cbbc4ed0dd53a0756dcc069a26d5cbef4796900/modus-themes.el)
-
-| Key | Light | Dark |
-|---|---|---|
-| `background` | `bg-main` | `bg-main` |
-| `panel` | `bg-dim` | `bg-dim` |
-| `border` | `border` | `border` |
-| `text` | `fg-main` | `fg-main` |
-| `muted` | `fg-dim` | `fg-dim` |
-| `accent` | `blue` | `blue` |
-| `red` | `red` | `red` |
-| `orange` | `rust` | `rust` |
-| `yellow` | `yellow` | `yellow` |
-| `green` | `green` | `green` |
-| `teal` | `cyan-cooler` | `cyan` |
-| `blue` | `blue` | `blue` |
-| `purple` | `magenta-cooler` | `magenta-cooler` |
-| `pink` | `pink` | `pink` |
-| `gray` | `border-mode-line-active` | `border-mode-line-active` |
-
 ## Night Owl
 
 Light is Light Owl, dark is Night Owl. Licence: MIT.
