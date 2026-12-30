@@ -35,7 +35,11 @@ use gpui_kit::{
     TestSupportExt as _, Window, black, div, point, px,
 };
 
-use crate::{settings::Settings, theme::Theme, watch::Watch};
+use crate::{
+    settings::Settings,
+    theme::{self, Theme},
+    watch::Watch,
+};
 use look::Look;
 use notification::Notifications;
 use open_file::OpenFile;
@@ -74,6 +78,7 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
     let first_start = !Settings::exist(&folder);
     cx.set_global(Config { settings: Settings::load(&folder), folder, first_start });
+    cx.set_global(Themes(theme::built_in()));
     question::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
     cx.bind_keys([
@@ -138,6 +143,17 @@ impl Config {
     }
 }
 
+/// The themes that the menu offers, in its order.
+struct Themes(Vec<Rc<Theme>>);
+
+impl Global for Themes {}
+
+impl Themes {
+    fn find(&self, name: &str) -> Option<Rc<Theme>> {
+        self.0.iter().find(|theme| theme.name == name).cloned()
+    }
+}
+
 /// The view that fills the window.
 pub struct Shell {
     /// The open files, in the order of their tabs.
@@ -162,8 +178,18 @@ pub struct Shell {
 impl Shell {
     /// The window without a file. There can only be one at a time, because it decides when to quit.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mode = cx.global::<Config>().settings.mode;
-        Look::set(Rc::new(Theme::default()), mode, window.appearance(), cx);
+        let notifications = cx.new(|_| Notifications::default());
+        let Settings { theme: name, mode, .. } = cx.global::<Config>().settings.clone();
+        let theme = cx.global::<Themes>().find(&name).unwrap_or_else(|| {
+            let theme = Rc::new(Theme::default());
+            let title = format!("Could not find the theme \"{name}\"");
+            let reason = "The default theme is in use instead.".into();
+            notifications.update(cx, |notifications, cx| notifications.failed(title, reason, cx));
+            // So that the next start does not say it again.
+            Config::change(cx, |settings| settings.theme = theme.name.clone());
+            theme
+        });
+        Look::set(theme, mode, window.appearance(), cx);
         let system = window.observe_window_appearance(|window, cx| {
             let look = cx.global::<Look>();
             Look::set(look.theme.clone(), look.mode, window.appearance(), cx);
@@ -205,7 +231,7 @@ impl Shell {
             focus,
             folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
             watch: None,
-            notifications: cx.new(|_| Notifications::default()),
+            notifications,
             resizing: None,
             _system: system,
         }

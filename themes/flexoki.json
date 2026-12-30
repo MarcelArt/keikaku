@@ -1,0 +1,26 @@
+{
+  "name": "Flexoki",
+  "author": "Steph Ango",
+  "light": {
+    "background": "#fffcf0",
+    "panel": "#f2f0e5",
+    "border": "#e6e4d9",
+    "text": "#100f0f",
+    "muted": "#b7b5ac",
+    "accent": "#24837b",
+    "red": "#af3029", "orange": "#bc5215", "yellow": "#ad8301",
+    "green": "#66800b", "teal": "#24837b", "blue": "#205ea6",
+    "purple": "#5e409d", "pink": "#a02f6f", "gray": "#878580"
+  },
+  "dark": {
+    "background": "#100f0f",
+    "panel": "#1c1b1a",
+    "border": "#282726",
+    "text": "#cecdc3",
+    "muted": "#575653",
+    "accent": "#3aa99f",
+    "red": "#d14d41", "orange": "#da702c", "yellow": "#d0a215",
+    "green": "#879a39", "teal": "#3aa99f", "blue": "#4385be",
+    "purple": "#8b7ec8", "pink": "#ce5d97", "gray": "#878580"
+  }
+}

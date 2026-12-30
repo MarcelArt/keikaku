@@ -1,0 +1,26 @@
+{
+  "name": "Vitesse",
+  "author": "Anthony Fu",
+  "light": {
+    "background": "#ffffff",
+    "panel": "#f7f7f7",
+    "border": "#e7e5db",
+    "text": "#393a34",
+    "muted": "#a0ada0",
+    "accent": "#1c6b48",
+    "red": "#ab5959", "orange": "#a65e2b", "yellow": "#bda437",
+    "green": "#1e754f", "teal": "#2993a3", "blue": "#296aa3",
+    "purple": "#655184", "pink": "#a13865", "gray": "#999999"
+  },
+  "dark": {
+    "background": "#121212",
+    "panel": "#181818",
+    "border": "#252525",
+    "text": "#cecabe",
+    "muted": "#687668",
+    "accent": "#4d9375",
+    "red": "#cb7676", "orange": "#d4976c", "yellow": "#e6cc77",
+    "green": "#4d9375", "teal": "#5eaab5", "blue": "#6394bf",
+    "purple": "#9e84af", "pink": "#d9739f", "gray": "#666666"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "Kanagawa",
+  "author": "Tommaso Laurenzi",
+  "light": {
+    "background": "#f2ecbc",
+    "panel": "#d5cea3",
+    "border": "#716e61",
+    "text": "#545464",
+    "muted": "#8a8980",
+    "accent": "#4d699b",
+    "red": "#c84053", "orange": "#cc6d00", "yellow": "#de9800",
+    "green": "#6f894e", "teal": "#5e857a", "blue": "#4d699b",
+    "purple": "#624c83", "pink": "#b35b79", "gray": "#8a8980"
+  },
+  "dark": {
+    "background": "#1f1f28",
+    "panel": "#16161d",
+    "border": "#54546d",
+    "text": "#dcd7ba",
+    "muted": "#727169",
+    "accent": "#7e9cd8",
+    "red": "#e46876", "orange": "#ffa066", "yellow": "#e6c384",
+    "green": "#98bb6c", "teal": "#7aa89f", "blue": "#7e9cd8",
+    "purple": "#957fb8", "pink": "#d27e99", "gray": "#727169"
+  }
+}

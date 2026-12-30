@@ -1,0 +1,26 @@
+{
+  "name": "Material",
+  "author": "Kai Cataldo",
+  "light": {
+    "background": "#fafafa",
+    "panel": "#ebf4f3",
+    "border": "#90a4ae",
+    "text": "#546e7a",
+    "muted": "#90a4ae",
+    "accent": "#6182b8",
+    "red": "#e53935", "orange": "#f76d47", "yellow": "#ffb62c",
+    "green": "#91b859", "teal": "#39adb5", "blue": "#6182b8",
+    "purple": "#7c4dff", "pink": "#ff5370", "gray": "#90a4ae"
+  },
+  "dark": {
+    "background": "#0f111a",
+    "panel": "#1f2233",
+    "border": "#464b5d",
+    "text": "#8f93a2",
+    "muted": "#464b5d",
+    "accent": "#82aaff",
+    "red": "#ff5370", "orange": "#f78c6c", "yellow": "#ffcb6b",
+    "green": "#c3e88d", "teal": "#89ddff", "blue": "#82aaff",
+    "purple": "#c792ea", "pink": "#f07178", "gray": "#80869e"
+  }
+}

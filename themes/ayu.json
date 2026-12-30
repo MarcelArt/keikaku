@@ -1,0 +1,26 @@
+{
+  "name": "Ayu",
+  "author": "Ike Kurghinyan",
+  "light": {
+    "background": "#fcfcfc",
+    "panel": "#f8f9fa",
+    "border": "#e0e4e7",
+    "text": "#5c6166",
+    "muted": "#adaeb1",
+    "accent": "#f29718",
+    "red": "#f07171", "orange": "#fa8532", "yellow": "#eba400",
+    "green": "#86b300", "teal": "#4cbf99", "blue": "#22a4e6",
+    "purple": "#a37acc", "pink": "#ca769f", "gray": "#686868"
+  },
+  "dark": {
+    "background": "#10141c",
+    "panel": "#0d1017",
+    "border": "#242935",
+    "text": "#bfbdb6",
+    "muted": "#5a6673",
+    "accent": "#e6b450",
+    "red": "#f07178", "orange": "#ff8f40", "yellow": "#ffb454",
+    "green": "#aad94c", "teal": "#95e6cb", "blue": "#59c2ff",
+    "purple": "#d2a6ff", "pink": "#e18cbc", "gray": "#686868"
+  }
+}

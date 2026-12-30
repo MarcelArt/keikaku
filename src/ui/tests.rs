@@ -34,7 +34,7 @@ use crate::{
     kei::{self, KeiFile},
     scene::Shape,
     settings::Settings,
-    theme::{Mode, Palette, Theme},
+    theme::{self, Mode, Palette, Theme},
 };
 
 const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
@@ -190,6 +190,114 @@ async fn starts_in_the_saved_mode(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(cx.theme().background, hsla(Theme::default().dark.unwrap().background)));
 }
 
+/// The built-in theme called `name`.
+fn built_in(name: &str) -> Theme {
+    let theme = theme::built_in().into_iter().find(|theme| theme.name == name);
+    (*theme.expect("there is such a theme")).clone()
+}
+
+#[gpui_kit::test]
+async fn a_theme_is_chosen_and_remembered(cx: &mut TestAppContext) {
+    let (window, shell) = open_with(Settings { mode: Mode::Light, ..Settings::default() }, cx).await;
+    // Each diagram of the example has an entity without a colour, which is filled with `panel`.
+    let drawn_with = |panel: Hex, cx: &App| {
+        let filled = |shape: &Shape| matches!(shape, Shape::Box { fill, .. } if *fill == Some(panel));
+        file(&shell, cx).diagrams.iter().all(|diagram| diagram.scene.shapes.iter().any(filled))
+    };
+    let checked = |id: &'static str, cx: &mut TestAppContext| step(window, cx, |window, _| window.find(id).checked());
+    click_on("theme", window, cx);
+    assert_eq!(checked("theme-Keikaku", cx), Some(true));
+    for (name, id) in [("Ayu", "theme-Ayu"), ("Catppuccin", "theme-Catppuccin")] {
+        click_on(id, window, cx);
+        let light = built_in(name).light.unwrap();
+        cx.update(|cx| {
+            assert_eq!(cx.theme().background, hsla(light.background));
+            assert!(drawn_with(light.panel, cx), "{name} colours the diagrams");
+            assert_eq!(saved(cx).theme, name);
+        });
+        // The menu is still open, for comparing.
+        assert_eq!((checked(id, cx), checked("theme-Keikaku", cx)), (Some(true), Some(false)));
+    }
+    // The mode stays as it was, and changing it leaves the theme.
+    press("escape", window, cx);
+    assert!(!shows("themes", window, cx));
+    click_on("mode", window, cx);
+    click_on("Dark", window, cx);
+    cx.update(|cx| {
+        assert_eq!(cx.theme().background, hsla(built_in("Catppuccin").dark.unwrap().background));
+        assert_eq!((saved(cx).theme.as_str(), saved(cx).mode), ("Catppuccin", Mode::Dark));
+    });
+}
+
+#[gpui_kit::test]
+async fn starts_with_the_saved_theme(cx: &mut TestAppContext) {
+    let settings = Settings { theme: "Gruvbox".into(), mode: Mode::Dark, ..Settings::default() };
+    let (window, _) = open_with(settings, cx).await;
+    cx.update(|cx| assert_eq!(cx.theme().background, hsla(built_in("Gruvbox").dark.unwrap().background)));
+    assert!(notifications(window, cx).is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_theme_that_is_gone_gives_the_default(cx: &mut TestAppContext) {
+    let settings = Settings { theme: "Gone".into(), mode: Mode::Dark, code_width: 500., ..Settings::default() };
+    let (window, _) = open_with(settings.clone(), cx).await;
+    cx.update(|cx| assert_eq!(cx.theme().background, hsla(Theme::default().dark.unwrap().background)));
+    let expected = "Could not find the theme \"Gone\". The default theme is in use instead.";
+    assert_eq!(notifications(window, cx), [expected]);
+    // The next start does not say it again, and nothing else is lost.
+    cx.update(|cx| assert_eq!(saved(cx), Settings { theme: "Keikaku".into(), ..settings }));
+}
+
+#[gpui_kit::test]
+async fn the_themes_match_the_spec(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    click_on("theme", window, cx);
+    step(window, cx, |window, _| {
+        let (button, menu) = (window.find("theme").bounds(), window.find("themes").bounds());
+        assert_eq!((menu.top() - button.bottom(), menu.right()), (px(8.), button.right()));
+        let list = window.find("theme-list").bounds();
+        let row = |name: &str| window.find(SharedString::from(format!("theme-{name}"))).bounds();
+        let (first, second) = (row("Keikaku"), row("Ayu"));
+        // 5 px of space, and a border of 1 px.
+        assert_eq!((first.left() - menu.left(), menu.right() - first.right()), (px(6.), px(6.)));
+        assert_eq!((first.top() - menu.top(), menu.bottom() - list.bottom()), (px(6.), px(6.)));
+        assert_eq!((first.size.height, second.top()), (px(29.), first.bottom()));
+        // Eleven rows fit, and the others can be scrolled to.
+        assert!(row("Kanagawa").bottom() <= list.bottom() && row("Material").bottom() > list.bottom());
+    });
+    step(window, cx, |window, cx| window.scroll("theme-list", ScrollDelta::Pixels(point(px(0.), px(-1000.))), cx));
+    step(window, cx, |window, _| {
+        let last = window.find("theme-Vitesse").bounds();
+        assert!((last.bottom() - window.find("theme-list").bounds().bottom()).abs() < px(1.));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_themes_open_at_the_current_one(cx: &mut TestAppContext) {
+    let (window, _) = open_with(Settings { theme: "Vitesse".into(), ..Settings::default() }, cx).await;
+    let in_view = |id: &'static str, cx: &mut TestAppContext| {
+        step(window, cx, |window, _| {
+            let (row, list) = (window.find(id).bounds(), window.find("theme-list").bounds());
+            row.top() >= list.top() && row.bottom() <= list.bottom()
+        })
+    };
+    click_on("theme", window, cx);
+    assert!(in_view("theme-Vitesse", cx) && !in_view("theme-Keikaku", cx));
+    // Rows that the Tab key reaches come into view.
+    press("tab", window, cx);
+    assert!(focused("theme-Keikaku", window, cx) && in_view("theme-Keikaku", cx));
+    (0..15).for_each(|_| press("tab", window, cx));
+    assert!(focused("theme-Nightfox", window, cx) && in_view("theme-Nightfox", cx));
+    press("enter", window, cx);
+    cx.update(|cx| assert_eq!(saved(cx).theme, "Nightfox"));
+    // Opening the menu again forgets how far it was scrolled.
+    step(window, cx, |window, cx| window.scroll("theme-list", ScrollDelta::Pixels(point(px(0.), px(1000.))), cx));
+    assert!(in_view("theme-Keikaku", cx) && !in_view("theme-Nightfox", cx));
+    press("escape", window, cx);
+    click_on("theme", window, cx);
+    assert!(in_view("theme-Nightfox", cx));
+}
+
 #[gpui_kit::test]
 async fn menu_matches_the_spec(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
@@ -210,8 +318,8 @@ async fn menu_matches_the_spec(cx: &mut TestAppContext) {
 async fn menu_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
     cx.update_window(window, |_, window, cx| {
-        // After the file's tab, its close button, and the two buttons for files.
-        (0..5).for_each(|_| window.press("tab", cx));
+        // After the file's tab, its close button, the two buttons for files, and the themes.
+        (0..6).for_each(|_| window.press("tab", cx));
         assert_eq!(window.find("mode").focused(), Some(true));
         window.press("enter", cx);
         window.press("tab", cx);
@@ -235,7 +343,7 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
         let [tab, close] = ["tab", "close"].map(|part| ElementId::from((part, files(&shell, cx)[0].entity_id())));
-        let files = [tab, close, "new".into(), "file".into(), "mode".into()];
+        let files = [tab, close, "new".into(), "file".into(), "theme".into(), "mode".into()];
         let dock = [("diagram", 0u64).into(), "add-diagram".into(), "zoom-out".into(), "actual-size".into()];
         for button in files.into_iter().chain(dock).chain(["zoom-in".into(), "problem".into()]) {
             window.press("tab", cx);
@@ -3787,8 +3895,8 @@ async fn the_zoom_buttons_act_like_the_shortcuts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
-    // After the file's tab, its close button, the two buttons for files, the mode and the first diagram.
-    (0..7).for_each(|_| press("tab", window, cx));
+    // After the file's tab, its close button, the two buttons for files, the theme, the mode and the first diagram.
+    (0..8).for_each(|_| press("tab", window, cx));
     let delete = if cfg!(target_os = "macos") { "backspace" } else { "delete" };
     // Both keys mean the diagram that has the focus, not the selected one.
     press(delete, window, cx);
@@ -3805,7 +3913,7 @@ async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     // A button for the zoom keeps the focus, to be pressed again.
     let zoom = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera.zoom);
     let before = zoom(cx);
-    (0..11).for_each(|_| press("tab", window, cx));
+    (0..12).for_each(|_| press("tab", window, cx));
     assert!(focused("zoom-in", window, cx));
     press("enter", window, cx);
     press("enter", window, cx);

@@ -11,8 +11,14 @@ pub const FILLED_RADIUS: f32 = 9.;
 /// `radius` is that of its corners.
 pub fn plain_button(id: impl Into<ElementId>, radius: f32, window: &mut Window, cx: &mut App) -> Button {
     let id = id.into();
-    let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let focus = focus_of(id.clone(), window, cx);
     focusable(id, radius, &focus, window, cx)
+}
+
+/// The focus of the `plain_button` with this id in the same place. It stays the same for as long as
+/// the button is on screen.
+pub fn focus_of(id: ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window.use_keyed_state(id, cx, |_, cx| cx.focus_handle()).read(cx).clone()
 }
 
 /// `plain_button` for whoever has to move the focus to it.

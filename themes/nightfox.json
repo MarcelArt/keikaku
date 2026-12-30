@@ -1,0 +1,26 @@
+{
+  "name": "Nightfox",
+  "author": "James Simpson",
+  "light": {
+    "background": "#f6f2ee",
+    "panel": "#e4dcd4",
+    "border": "#aab0ad",
+    "text": "#3d2b5a",
+    "muted": "#837a72",
+    "accent": "#2848a9",
+    "red": "#a5222f", "orange": "#955f61", "yellow": "#ac5402",
+    "green": "#396847", "teal": "#287980", "blue": "#2848a9",
+    "purple": "#6e33ce", "pink": "#a440b5", "gray": "#837a72"
+  },
+  "dark": {
+    "background": "#192330",
+    "panel": "#131a24",
+    "border": "#39506d",
+    "text": "#cdcecf",
+    "muted": "#738091",
+    "accent": "#719cd6",
+    "red": "#c94f6d", "orange": "#f4a261", "yellow": "#dbc074",
+    "green": "#81b29a", "teal": "#63cdcf", "blue": "#719cd6",
+    "purple": "#9d79d6", "pink": "#d67ad2", "gray": "#738091"
+  }
+}

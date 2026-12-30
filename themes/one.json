@@ -1,0 +1,26 @@
+{
+  "name": "One",
+  "author": "Atom",
+  "light": {
+    "background": "#fafafa",
+    "panel": "#eaeaeb",
+    "border": "#dbdbdc",
+    "text": "#383a42",
+    "muted": "#a0a1a7",
+    "accent": "#4078f2",
+    "red": "#e45649", "orange": "#986801", "yellow": "#c18401",
+    "green": "#50a14f", "teal": "#0184bc", "blue": "#4078f2",
+    "purple": "#a626a4", "pink": "#c53e77", "gray": "#696c77"
+  },
+  "dark": {
+    "background": "#282c34",
+    "panel": "#21252b",
+    "border": "#181a1f",
+    "text": "#abb2bf",
+    "muted": "#5c6370",
+    "accent": "#61afef",
+    "red": "#e06c75", "orange": "#d19a66", "yellow": "#e5c07b",
+    "green": "#98c379", "teal": "#56b6c2", "blue": "#61afef",
+    "purple": "#c678dd", "pink": "#d372a9", "gray": "#828997"
+  }
+}

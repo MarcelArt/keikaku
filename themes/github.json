@@ -1,0 +1,26 @@
+{
+  "name": "GitHub",
+  "author": "GitHub",
+  "light": {
+    "background": "#ffffff",
+    "panel": "#f6f8fa",
+    "border": "#d1d9e0",
+    "text": "#1f2328",
+    "muted": "#59636e",
+    "accent": "#0969da",
+    "red": "#cf222e", "orange": "#bc4c00", "yellow": "#9a6700",
+    "green": "#1a7f37", "teal": "#127489", "blue": "#0969da",
+    "purple": "#8250df", "pink": "#bf3989", "gray": "#818b98"
+  },
+  "dark": {
+    "background": "#0d1117",
+    "panel": "#151b23",
+    "border": "#3d444d",
+    "text": "#f0f6fc",
+    "muted": "#9198a1",
+    "accent": "#58a6ff",
+    "red": "#ff7b72", "orange": "#f0883e", "yellow": "#d29922",
+    "green": "#3fb950", "teal": "#4cb0a8", "blue": "#58a6ff",
+    "purple": "#be8fff", "pink": "#f778ba", "gray": "#656c76"
+  }
+}

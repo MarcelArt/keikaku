@@ -1,0 +1,26 @@
+{
+  "name": "Iceberg",
+  "author": "cocopon",
+  "light": {
+    "background": "#e8e9ec",
+    "panel": "#dcdfe7",
+    "border": "#cad0de",
+    "text": "#33374c",
+    "muted": "#8389a3",
+    "accent": "#2d539e",
+    "red": "#cc517a", "orange": "#c57339", "yellow": "#96813b",
+    "green": "#668e3d", "teal": "#3f83a6", "blue": "#2d539e",
+    "purple": "#7759b4", "pink": "#a25597", "gray": "#8389a3"
+  },
+  "dark": {
+    "background": "#161821",
+    "panel": "#1e2132",
+    "border": "#3d425b",
+    "text": "#c6c8d1",
+    "muted": "#6b7089",
+    "accent": "#84a0c6",
+    "red": "#e27878", "orange": "#e2a478", "yellow": "#cbb17d",
+    "green": "#b4be82", "teal": "#89b8c2", "blue": "#84a0c6",
+    "purple": "#a093c7", "pink": "#c186a0", "gray": "#6b7089"
+  }
+}

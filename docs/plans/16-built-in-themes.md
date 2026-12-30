@@ -1,8 +1,22 @@
 # 16 · Built-in themes
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [11](11-session-and-outside-changes.md) (and through it [03](03-theme-core.md)) · Used by: [17](17-custom-themes.md)
+
+## Result
+
+The Theme menu offers the default theme and 23 others. Monokai Pro is left out until the owner decides. Every theme was photographed in the real app on Linux, in both modes, with all nine named colours in the picture. Selenized, Catppuccin and Night Owl were compared with their projects' own screenshots: the colours that appear in those match, except that Night Owl's pictures show none of its reds, yellows and greens. The mouse does not work in the virtual desktop, so choosing and scrolling are covered by UI tests only.
+
+- `text` has less than 4.5:1 in three variants: Solarized Light (4.13 on `background`, 3.64 on `panel`), Solarized Dark (4.11 on `panel`) and Tokyo Night Day (3.99 on `panel`).
+- Material Lighter's own text has only 2.5:1, below the limit of 3.0. Its `text` is a darker blue-grey from the same source file.
+- `muted` is the comment colour, as the table below says, and has no limit. It is faint in many themes, and hardest to read in Flexoki Light and Material Ocean, with 1.8:1 on `panel`. Attribute types in the code have this colour.
+- A few themes have lines between areas that cannot be seen on the canvas. Their `border` is another colour of the same theme, because frames and entities without a colour need an outline. `themes/SOURCES.md` names it for each.
+- PaperColor's dark red is a dark crimson, so the icon for mistakes is faint there.
+- Some projects needed a second file for the shades of side bars and lines, such as Atom's interface themes for One. `themes/SOURCES.md` lists all that a colour was copied from.
+- Gruvbox and Tokyo Night state no copyright line. `THIRD-PARTY-NOTICES.md` says so and names their authors.
+- A theme name that no longer exists is also replaced in the settings, so the notification appears once and not at every start.
+- The menu opens with the current theme in view.
 
 ## Goal
 

@@ -1,0 +1,26 @@
+{
+  "name": "Solarized",
+  "author": "Ethan Schoonover",
+  "light": {
+    "background": "#fdf6e3",
+    "panel": "#eee8d5",
+    "border": "#93a1a1",
+    "text": "#657b83",
+    "muted": "#93a1a1",
+    "accent": "#268bd2",
+    "red": "#dc322f", "orange": "#cb4b16", "yellow": "#b58900",
+    "green": "#859900", "teal": "#2aa198", "blue": "#268bd2",
+    "purple": "#6c71c4", "pink": "#d33682", "gray": "#93a1a1"
+  },
+  "dark": {
+    "background": "#002b36",
+    "panel": "#073642",
+    "border": "#586e75",
+    "text": "#839496",
+    "muted": "#586e75",
+    "accent": "#268bd2",
+    "red": "#dc322f", "orange": "#cb4b16", "yellow": "#b58900",
+    "green": "#859900", "teal": "#2aa198", "blue": "#268bd2",
+    "purple": "#6c71c4", "pink": "#d33682", "gray": "#586e75"
+  }
+}

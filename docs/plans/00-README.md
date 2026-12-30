@@ -31,7 +31,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 13 | ✅ Done | [Diagram list](13-diagram-list.md) | Add, rename, delete and jump to diagrams | 12 |
 | 14 | ✅ Done | [Entity colours](14-entity-colours.md) | Pick a colour on the canvas and see it written into the code | 10 |
 | 15 | ✅ Done | [Autocomplete](15-autocomplete.md) | Suggestions for names, colours and types while typing | 09 |
-| 16 | To do | [Built-in themes](16-built-in-themes.md) | The theme menu offers the themes from the agreed list | 03, 11 |
+| 16 | ✅ Done | [Built-in themes](16-built-in-themes.md) | The theme menu offers the themes from the agreed list | 03, 11 |
 | 17 | To do | [Custom themes](17-custom-themes.md) | Duplicate a theme, edit its file and watch the app change | 16 |
 | 18 | To do | [Export](18-export.md) | SVG and PNG of one diagram or the whole canvas, and copy as PNG | 13 |
 | 19 | To do | [Packages and releases](19-packages-and-releases.md) | A version tag publishes for pacman, apt, Windows and macOS | 18 |

@@ -1,0 +1,26 @@
+{
+  "name": "Duskfox",
+  "author": "James Simpson",
+  "light": {
+    "background": "#faf4ed",
+    "panel": "#ebe5df",
+    "border": "#bdbfc9",
+    "text": "#575279",
+    "muted": "#9893a5",
+    "accent": "#286983",
+    "red": "#b4637a", "orange": "#d7827e", "yellow": "#ea9d34",
+    "green": "#618774", "teal": "#56949f", "blue": "#286983",
+    "purple": "#907aa9", "pink": "#d685af", "gray": "#9893a5"
+  },
+  "dark": {
+    "background": "#232136",
+    "panel": "#191726",
+    "border": "#4b4673",
+    "text": "#e0def4",
+    "muted": "#817c9c",
+    "accent": "#569fba",
+    "red": "#eb6f92", "orange": "#ea9a97", "yellow": "#f6c177",
+    "green": "#a3be8c", "teal": "#9ccfd8", "blue": "#569fba",
+    "purple": "#c4a7e7", "pink": "#eb98c3", "gray": "#817c9c"
+  }
+}

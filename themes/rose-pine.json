@@ -1,0 +1,26 @@
+{
+  "name": "Rosé Pine",
+  "author": "Rosé Pine",
+  "light": {
+    "background": "#faf4ed",
+    "panel": "#fffaf3",
+    "border": "#cecacd",
+    "text": "#464261",
+    "muted": "#9893a5",
+    "accent": "#d7827e",
+    "red": "#b4637a", "orange": "#cf8057", "yellow": "#ea9d34",
+    "green": "#a0996a", "teal": "#56949f", "blue": "#286983",
+    "purple": "#907aa9", "pink": "#d7827e", "gray": "#797593"
+  },
+  "dark": {
+    "background": "#191724",
+    "panel": "#1f1d2e",
+    "border": "#524f67",
+    "text": "#e0def4",
+    "muted": "#6e6a86",
+    "accent": "#ebbcba",
+    "red": "#eb6f92", "orange": "#f19885", "yellow": "#f6c177",
+    "green": "#c9c8a8", "teal": "#9ccfd8", "blue": "#31748f",
+    "purple": "#c4a7e7", "pink": "#ebbcba", "gray": "#908caa"
+  }
+}

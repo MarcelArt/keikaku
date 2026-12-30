@@ -1,0 +1,26 @@
+{
+  "name": "Tomorrow",
+  "author": "Chris Kempson",
+  "light": {
+    "background": "#ffffff",
+    "panel": "#efefef",
+    "border": "#d6d6d6",
+    "text": "#4d4d4c",
+    "muted": "#8e908c",
+    "accent": "#4271ae",
+    "red": "#c82829", "orange": "#f5871f", "yellow": "#eab700",
+    "green": "#718c00", "teal": "#3e999f", "blue": "#4271ae",
+    "purple": "#8959a8", "pink": "#a94169", "gray": "#8e908c"
+  },
+  "dark": {
+    "background": "#1d1f21",
+    "panel": "#282a2e",
+    "border": "#4d5057",
+    "text": "#c5c8c6",
+    "muted": "#969896",
+    "accent": "#81a2be",
+    "red": "#cc6666", "orange": "#de935f", "yellow": "#f0c674",
+    "green": "#b5bd68", "teal": "#8abeb7", "blue": "#81a2be",
+    "purple": "#b294bb", "pink": "#bf7d91", "gray": "#969896"
+  }
+}

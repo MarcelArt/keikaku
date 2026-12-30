@@ -1,0 +1,26 @@
+{
+  "name": "Night Owl",
+  "author": "Sarah Drasner",
+  "light": {
+    "background": "#fbfbfb",
+    "panel": "#f0f0f0",
+    "border": "#d9d9d9",
+    "text": "#403f53",
+    "muted": "#989fb1",
+    "accent": "#4876d6",
+    "red": "#de3d3b", "orange": "#df761f", "yellow": "#e0af02",
+    "green": "#08916a", "teal": "#2aa298", "blue": "#288ed7",
+    "purple": "#994cc3", "pink": "#d6438a", "gray": "#93a1a1"
+  },
+  "dark": {
+    "background": "#011627",
+    "panel": "#021320",
+    "border": "#122d42",
+    "text": "#d6deeb",
+    "muted": "#637777",
+    "accent": "#82aaff",
+    "red": "#ef5350", "orange": "#f78c6c", "yellow": "#ffeb95",
+    "green": "#22da6e", "teal": "#7fdbca", "blue": "#82aaff",
+    "purple": "#c792ea", "pink": "#db739d", "gray": "#5f7e97"
+  }
+}

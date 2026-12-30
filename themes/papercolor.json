@@ -1,0 +1,26 @@
+{
+  "name": "PaperColor",
+  "author": "Nikyle Nguyen",
+  "light": {
+    "background": "#eeeeee",
+    "panel": "#d0d0d0",
+    "border": "#bcbcbc",
+    "text": "#444444",
+    "muted": "#878787",
+    "accent": "#005f87",
+    "red": "#af0000", "orange": "#d75f00", "yellow": "#6c7300",
+    "green": "#008700", "teal": "#0087af", "blue": "#005faf",
+    "purple": "#8700af", "pink": "#d70087", "gray": "#878787"
+  },
+  "dark": {
+    "background": "#1c1c1c",
+    "panel": "#303030",
+    "border": "#585858",
+    "text": "#d0d0d0",
+    "muted": "#808080",
+    "accent": "#5f8787",
+    "red": "#af005f", "orange": "#d7875f", "yellow": "#d7af5f",
+    "green": "#5faf00", "teal": "#00afaf", "blue": "#5fafd7",
+    "purple": "#af87d7", "pink": "#ff5faf", "gray": "#808080"
+  }
+}

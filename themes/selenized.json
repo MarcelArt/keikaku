@@ -1,0 +1,26 @@
+{
+  "name": "Selenized",
+  "author": "Jan Warchoł",
+  "light": {
+    "background": "#fbf3db",
+    "panel": "#ece3cc",
+    "border": "#d5cdb6",
+    "text": "#53676d",
+    "muted": "#909995",
+    "accent": "#0072d4",
+    "red": "#d2212d", "orange": "#c25d1e", "yellow": "#ad8900",
+    "green": "#489100", "teal": "#009c8f", "blue": "#0072d4",
+    "purple": "#8762c6", "pink": "#ca4898", "gray": "#909995"
+  },
+  "dark": {
+    "background": "#103c48",
+    "panel": "#184956",
+    "border": "#2d5b69",
+    "text": "#adbcbc",
+    "muted": "#72898f",
+    "accent": "#4695f7",
+    "red": "#fa5750", "orange": "#ed8649", "yellow": "#dbb32d",
+    "green": "#75b938", "teal": "#41c7b9", "blue": "#4695f7",
+    "purple": "#af88eb", "pink": "#f275be", "gray": "#72898f"
+  }
+}

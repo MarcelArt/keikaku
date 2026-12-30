@@ -108,7 +108,7 @@ The user's choice of System, Light or Dark, which decides the variant in use.
 _Avoid_: Appearance, variant
 
 **Built-in theme**:
-A theme that ships with the app and cannot be edited.
+A theme that ships with the app and cannot be edited. The one called Keikaku is the **default theme**, which is in use until the user chooses another.
 
 **Custom theme**:
 A theme the user owns as a file and can edit.

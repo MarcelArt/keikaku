@@ -1,0 +1,26 @@
+{
+  "name": "Melange",
+  "author": "Sergio Alejandro Vargas",
+  "light": {
+    "background": "#f1f1f1",
+    "panel": "#e9e1db",
+    "border": "#a98a78",
+    "text": "#54433a",
+    "muted": "#7d6658",
+    "accent": "#a06d00",
+    "red": "#bf0021", "orange": "#b03711", "yellow": "#a06d00",
+    "green": "#3a684a", "teal": "#3d6568", "blue": "#465aa4",
+    "purple": "#6b4e92", "pink": "#904180", "gray": "#7d6658"
+  },
+  "dark": {
+    "background": "#292522",
+    "panel": "#34302c",
+    "border": "#867462",
+    "text": "#ece1d7",
+    "muted": "#c1a78e",
+    "accent": "#ebc06d",
+    "red": "#d47766", "orange": "#e09c6a", "yellow": "#ebc06d",
+    "green": "#85b695", "teal": "#89b3b6", "blue": "#a3a9ce",
+    "purple": "#b9a2c8", "pink": "#cf9bc2", "gray": "#c1a78e"
+  }
+}

@@ -25,12 +25,7 @@ impl Global for Look {}
 impl Look {
     /// Colours every window. `system` decides the variant in Mode System.
     pub fn set(theme: Rc<Theme>, mode: Mode, system: WindowAppearance, cx: &mut App) {
-        let dark = match mode {
-            Mode::System => ThemeMode::from(system).is_dark(),
-            Mode::Light => false,
-            Mode::Dark => true,
-        };
-        let (palette, dark) = theme.variant(dark);
+        let (palette, dark) = theme.variant(is_dark(mode, system));
         let palette = palette.clone();
         let config = kit_config(&palette, dark);
         cx.set_global(Look { theme, mode, palette });
@@ -39,6 +34,11 @@ impl Look {
         KitTheme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         cx.refresh_windows();
     }
+}
+
+/// Whether `mode` asks for the dark variant while the system looks like `system`.
+pub fn is_dark(mode: Mode, system: WindowAppearance) -> bool {
+    mode.is_dark(ThemeMode::from(system).is_dark())
 }
 
 /// The kit's theme for `palette`. What is missing here falls back to the kit's own grey, or is
