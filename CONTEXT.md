@@ -36,6 +36,10 @@ _Avoid_: Chart, board, page
 The sort of drawing a diagram is, such as an entity relationship diagram. Each diagram in a file has its own kind.
 _Avoid_: Diagram type
 
+**Diagram list**:
+The names of all the diagrams in a file, at the bottom of the window. The user goes to a diagram there, and adds, renames or deletes one.
+_Avoid_: Outline, navigator
+
 **Code**:
 The text a diagram is drawn from. It is the only source of what the diagram contains.
 _Avoid_: Source, script, markup

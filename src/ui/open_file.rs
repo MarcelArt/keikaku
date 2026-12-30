@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::{
     arrange::{Arrangement, Change, Drag, History},
-    camera::Camera,
+    camera::{Camera, Flight},
     code_editor,
     look::{self, Look},
 };
@@ -46,17 +46,20 @@ pub struct OpenFile {
     pub disk: Option<String>,
     /// In the order of the file. Later ones lie on top.
     pub diagrams: Vec<OpenDiagram>,
+    /// The id of the next diagram. No id is used twice, not even that of a deleted diagram.
+    next_id: u64,
+    /// `None` only if there are no diagrams.
     pub selected: Option<DiagramId>,
     /// The name of the selected entity, which belongs to the selected diagram.
     pub selected_entity: Option<String>,
     /// Not saved.
     pub camera: Camera,
+    /// The camera's way to a diagram, until it is there.
+    flight: Option<Flight>,
     /// Whether the camera shows everything, and has to go on doing so when the window's size changes.
     pub fitted: bool,
     /// The changes of arrangements, apart from those of the code, which are in the editors.
     history: History,
-    /// The number of the next diagram.
-    next_id: u64,
     measure: Rc<dyn Measure>,
 }
 
@@ -135,6 +138,7 @@ impl OpenFile {
             selected,
             selected_entity: None,
             camera,
+            flight: None,
             fitted: false,
             history: History::default(),
             next_id,
@@ -238,6 +242,77 @@ impl OpenFile {
             self.selected = Some(diagram);
             self.selected_entity = None;
         }
+    }
+
+    /// Adds an empty diagram in free space and selects it. Its editor gets the focus, ready to type.
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) -> DiagramId {
+        let id = DiagramId(self.next_id);
+        self.next_id += 1;
+        let mut names = (1..).map(|number| format!("Diagram {number}"));
+        let name = names.find(|name| !self.has_name(name)).expect("there are more numbers than diagrams");
+        let mut diagram = OpenDiagram::new(id, empty_diagram(name), &*self.measure, window, cx);
+
+        let taken = self.diagrams.iter().map(|diagram| self.area(diagram)).collect::<Vec<_>>();
+        let area = self.area(&diagram);
+        // Closest to this corner is the place to the right of the selected diagram, if that is free.
+        let near = self.selected_diagram().map_or(area.origin, |selected| self.area(selected).top_right());
+        // Whole numbers keep the file readable.
+        diagram.placement = (layout::free_spot(area.size, near, &taken) - area.origin).map(f32::round);
+
+        let end = diagram.code(cx).len();
+        code_editor::jump(&diagram.editor, end, window, cx);
+        self.diagrams.push(diagram);
+        self.select(id);
+        cx.notify();
+        id
+    }
+
+    /// Gives a diagram another name, without the spaces at both ends of it. Refuses an empty name and
+    /// one that another diagram has, and says why.
+    pub fn rename(&mut self, id: DiagramId, name: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A diagram needs a name.".into());
+        }
+        // The file has only one line for it.
+        if name.contains(['\n', '\r']) {
+            return Err("A name has to fit on one line.".into());
+        }
+        if self.diagrams.iter().any(|diagram| diagram.id != id && diagram.name == name) {
+            return Err(format!("There is already a diagram called \"{name}\"."));
+        }
+        if let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) {
+            diagram.name = name.into();
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Deletes a diagram, which cannot be undone. If it was the selected one, that is now the diagram
+    /// before it, or else the one after it.
+    pub fn remove(&mut self, id: DiagramId, cx: &mut Context<Self>) {
+        let Some(position) = self.diagrams.iter().position(|diagram| diagram.id == id) else { return };
+        self.diagrams.remove(position);
+        self.history.forget(id);
+        if self.selected == Some(id) {
+            let neighbour = self.diagrams.get(position.saturating_sub(1));
+            (self.selected, self.selected_entity) = (neighbour.map(|diagram| diagram.id), None);
+        }
+        cx.notify();
+    }
+
+    /// Selects a diagram and moves the camera so that all of it is in view in `free`.
+    pub fn show(&mut self, id: DiagramId, free: Bounds<f32>, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagram(id) else { return };
+        let to = Camera::fit(self.area(diagram), free);
+        self.select(id);
+        if cx.reduce_motion() {
+            self.move_camera(to);
+        } else {
+            self.flight = Some(Flight::new(self.camera, to, cx.background_executor().now()));
+            self.fitted = false;
+        }
+        cx.notify();
     }
 
     /// Selects an entity of the selected diagram, and jumps to its name in the code.
@@ -449,11 +524,46 @@ impl OpenFile {
 
     /// Moves the camera so that every diagram is in view in `free`.
     pub fn fit(&mut self, free: Bounds<f32>) {
-        self.fitted = true;
-        let all = self.diagrams.iter().map(|diagram| diagram.frame().union(&self.name_area(diagram)));
+        let all = self.diagrams.iter().map(|diagram| self.area(diagram));
         if let Some(all) = all.reduce(|all, next| all.union(&next)) {
-            self.camera = Camera::fit(all, free);
+            self.move_camera(Camera::fit(all, free));
         }
+        self.fitted = true;
+    }
+
+    /// Moves the camera at once, wherever it was on its way to.
+    pub fn move_camera(&mut self, to: Camera) {
+        (self.camera, self.flight, self.fitted) = (to, None, false);
+    }
+
+    /// Whether the camera is on its way to a diagram. Until it is there, call `fly` for every frame.
+    pub fn is_flying(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// Leaves the camera where it is on its way.
+    pub fn stop_flying(&mut self) {
+        self.flight = None;
+    }
+
+    /// Moves the camera to where it is by now on its way.
+    pub fn fly(&mut self, cx: &mut Context<Self>) {
+        let Some(flight) = self.flight else { return };
+        let (camera, arrived) = flight.at(cx.background_executor().now());
+        self.camera = camera;
+        if arrived {
+            self.flight = None;
+        }
+        cx.notify();
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.diagrams.iter().any(|diagram| diagram.name == name)
+    }
+
+    /// What a diagram takes up on the canvas: its frame and the name above it.
+    fn area(&self, diagram: &OpenDiagram) -> Bounds<f32> {
+        diagram.frame().union(&self.name_area(diagram))
     }
 
     /// The name above a diagram's frame, down to the frame itself. In canvas units.
@@ -588,6 +698,11 @@ impl Boxes {
         // Whole numbers keep the file readable.
         stored.map(|(name, at)| *manual.entry(name.into()).or_insert(at.map(f32::round))).collect()
     }
+}
+
+/// A new diagram, without anything in it.
+pub fn empty_diagram(name: String) -> kei::Diagram {
+    kei::Diagram { name, code: "entity-relationship-diagram\n".into(), ..Default::default() }
 }
 
 fn names(erd: &Erd) -> Vec<&str> {

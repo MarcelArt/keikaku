@@ -6,18 +6,18 @@ use gpui_kit::base::Popover;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, Context, DispatchPhase, Empty, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point,
-    ScrollEvent, Size, Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad,
-    transparent_black,
+    Anchor, App, BorderStyle, Bounds, Context, DispatchPhase, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent,
+    Pixels, Point, ScrollEvent, Size, Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div,
+    point, px, quad, transparent_black,
 };
 
 use super::{
     arrange::Drag,
-    buttons::{canvas_button, menu_row},
+    buttons::{FILLED_RADIUS, canvas_button, filled, menu_row, plain_button},
     camera::Camera,
     colour_picker::{self, ColourPicker},
-    floating, free_area,
+    empty_state, floating, free_area,
     look::{self, hsla},
     open_file::{DiagramId, NAME, OpenFile},
 };
@@ -64,13 +64,29 @@ pub struct Canvas {
     pan: Option<Pan>,
     /// The press on a diagram, until the button is released.
     drag: Option<Drag>,
-    /// The diagram whose frame has its menu open, and where.
-    menu: Option<(DiagramId, Point<Pixels>)>,
+    /// The menu of a diagram, while it is open.
+    menu: Option<Menu>,
     /// Beside the selected entity, once that was clicked.
     picker: Option<Entity<ColourPicker>>,
     /// Whether the Space key is held, so that a drag pans wherever it starts.
     space: bool,
     _subscriptions: [Subscription; 3],
+}
+
+/// What the user can ask for on the canvas, although the diagram list does it.
+pub enum Asked {
+    Add,
+    Rename(DiagramId),
+    Delete(DiagramId),
+}
+
+impl EventEmitter<Asked> for Canvas {}
+
+struct Menu {
+    diagram: DiagramId,
+    /// Where one of its corners is, and which one.
+    at: Point<Pixels>,
+    corner: Anchor,
 }
 
 struct Pan {
@@ -106,8 +122,7 @@ impl Canvas {
 
     fn move_camera(&mut self, window: &Window, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
         self.file.update(cx, |file, cx| {
-            file.camera = change(file.camera);
-            file.fitted = false;
+            file.move_camera(change(file.camera));
             cx.notify();
         });
         self.keep_hold(window, cx);
@@ -131,6 +146,8 @@ impl Canvas {
         // Another button may still be down.
         self.pan = None;
         self.end_drag(cx);
+        // What is pressed has to stay under the pointer.
+        self.file.update(cx, |file, _| file.stop_flying());
         let pointer = event.position.map(Pixels::as_f32);
         let clicks = event.button == MouseButton::Left && !self.space;
         let file = self.file.read(cx);
@@ -156,16 +173,19 @@ impl Canvas {
         self.pan = None;
         self.end_drag(cx);
         let file = self.file.read(cx);
-        let Hit::Diagram(diagram) = hit(file, file.camera.to_canvas(event.position.map(Pixels::as_f32))) else {
-            return;
-        };
-        if file.diagram(diagram).is_some_and(|diagram| diagram.manual.is_some()) {
-            self.menu = Some((diagram, event.position));
+        if let Hit::Diagram(diagram) = hit(file, file.camera.to_canvas(event.position.map(Pixels::as_f32))) {
+            self.show_menu(diagram, event.position, Anchor::TopLeft, cx);
         }
+    }
+
+    /// Selects a diagram and opens its menu, with this corner of it at a point of the window.
+    pub fn show_menu(&mut self, diagram: DiagramId, at: Point<Pixels>, corner: Anchor, cx: &mut Context<Self>) {
+        self.menu = Some(Menu { diagram, at, corner });
         self.file.update(cx, |file, cx| {
             file.select(diagram);
             cx.notify();
         });
+        cx.notify();
     }
 
     fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -288,9 +308,9 @@ impl Canvas {
         self.move_camera(window, cx, |camera| camera.zoom_at(event.position.map(Pixels::as_f32), 1. + event.delta));
     }
 
-    /// Whether the arrangement can change by a shortcut. Something else is going on during a drag, and
-    /// while the menu is open.
-    fn at_rest(&self) -> bool {
+    /// Whether a shortcut can change diagrams. Something else is going on during a drag, and while the
+    /// menu is open.
+    pub fn at_rest(&self) -> bool {
         self.drag.is_none() && self.menu.is_none()
     }
 
@@ -327,9 +347,10 @@ impl Canvas {
         Some(row.top(px(corner.y - RESET_RISE)).h_0().flex().justify_end().items_end().child(button))
     }
 
-    /// The menu of a diagram's frame.
-    fn frame_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (diagram, at) = self.menu?;
+    /// The menu of a diagram.
+    fn diagram_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let &Menu { diagram, at, corner } = self.menu.as_ref()?;
+        let manual = self.file.read(cx).diagram(diagram)?.manual.is_some();
         let canvas = cx.weak_entity();
         let close = {
             let canvas = canvas.clone();
@@ -343,17 +364,43 @@ impl Canvas {
                 }
             }
         };
-        let menu = Popover::new("frame-menu").open(true).on_open_change(close);
+        let menu = Popover::new("diagram-menu").open(true).on_open_change(close).anchor(corner);
         // It opens at the pointer, so there is no button.
         let menu = menu.trigger_with(|_, _, _| Empty.into_any_element()).absolute().left(at.x).top(at.y);
         Some(menu.content(move |_, window, cx| {
-            let reset = menu_row(RESET, RESET, false, window, cx).on_click(cx.listener(move |menu, _, window, cx| {
-                menu.dismiss(window, cx);
-                canvas.update(cx, |canvas, cx| canvas.reset_layout(diagram, window, cx)).ok();
-            }));
-            let rows = floating(div(), cx).relative().p(px(5.)).flex().flex_col().whitespace_nowrap().child(reset);
-            rows.id("frame-rows").test_support()
+            type Command = fn(&mut Canvas, DiagramId, &mut Window, &mut Context<Canvas>);
+            let rows: [(_, Command); 3] = [
+                ("Rename", |_, diagram, _, cx| cx.emit(Asked::Rename(diagram))),
+                ("Delete", |_, diagram, _, cx| cx.emit(Asked::Delete(diagram))),
+                (RESET, Canvas::reset_layout),
+            ];
+            let rows = rows.into_iter().filter(|(name, _)| manual || *name != RESET);
+            let rows = rows.map(|(name, command)| {
+                let canvas = canvas.clone();
+                menu_row(name, name, false, window, cx).on_click(cx.listener(move |menu, _, window, cx| {
+                    menu.dismiss(window, cx);
+                    canvas.update(cx, |canvas, cx| command(canvas, diagram, window, cx)).ok();
+                }))
+            });
+            let rows = rows.collect::<Vec<_>>();
+            let menu = floating(div(), cx).relative().p(px(5.)).flex().flex_col().whitespace_nowrap().children(rows);
+            menu.id("diagram-rows").test_support()
         }))
+    }
+
+    /// What stands in the free area while the file has no diagrams.
+    fn no_diagrams(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.file.read(cx).diagrams.is_empty() {
+            return None;
+        }
+        let free = free_area(window, cx).map(px);
+        let add = filled(plain_button("add-first", FILLED_RADIUS, window, cx), "Add diagram", true, cx)
+            // A press on it does not reach the canvas, but the wheel does.
+            .block_mouse_except_scroll()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::Add)));
+        let state = empty_state("This file has no diagrams", [add.into_any_element()], cx);
+        let state = state.left(free.left()).top(free.top()).w(free.size.width).h(free.size.height);
+        Some(state.id("no-diagrams").test_support())
     }
 }
 
@@ -365,6 +412,12 @@ impl Focusable for Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.file.read(cx).is_flying() {
+            let file = self.file.downgrade();
+            window.on_next_frame(move |_, cx| {
+                file.update(cx, |file, cx| file.fly(cx)).ok();
+            });
+        }
         let entity = self.file.read(cx).selected_on_screen();
         let picker = self.picker.clone().zip(entity).map(|(picker, entity)| {
             let at = colour_picker::place(entity, picker.read(cx).size(cx), free_area(window, cx));
@@ -372,7 +425,8 @@ impl Render for Canvas {
             div().absolute().left(at.x).top(at.y).child(picker).on_mouse_down_out(cx.listener(Self::leave_picker))
         });
         // Apart from the canvas, so that keys pressed in the picker do nothing there.
-        div().size_full().relative().child(self.surface(window, cx)).children(picker)
+        let surface = self.surface(window, cx);
+        div().size_full().relative().child(surface).children(self.no_diagrams(window, cx)).children(picker)
     }
 }
 
@@ -409,7 +463,7 @@ impl Canvas {
             .on_pinch(cx.listener(Self::pinch))
             .child(drawing(self.file.read(cx), cx.entity(), cx))
             .children(self.reset_button(window, cx))
-            .children(self.frame_menu(cx))
+            .children(self.diagram_menu(cx))
     }
 }
 

@@ -23,11 +23,11 @@ use tempfile::TempDir;
 
 use super::{
     Config, Shell,
-    camera::Camera,
+    camera::{Camera, Flight},
     code_editor::{self, Highlighter},
     free_area,
     look::{Look, hsla},
-    open_file::OpenFile,
+    open_file::{DiagramId, OpenDiagram, OpenFile},
 };
 use crate::{
     colour::{Hex, NamedColour},
@@ -235,7 +235,9 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
         let [tab, close] = ["tab", "close"].map(|part| ElementId::from((part, files(&shell, cx)[0].entity_id())));
-        for button in [tab, close, "new".into(), "file".into(), "mode".into(), "problem".into()] {
+        let files = [tab, close, "new".into(), "file".into(), "mode".into()];
+        let dock = [("diagram", 0u64).into(), "add-diagram".into(), "zoom-out".into(), "actual-size".into()];
+        for button in files.into_iter().chain(dock).chain(["zoom-in".into(), "problem".into()]) {
             window.press("tab", cx);
             assert_eq!(window.find(button.clone()).focused(), Some(true), "{button}");
         }
@@ -273,14 +275,19 @@ fn assert_on_pixel(element: Point<Pixels>, at: Point<f32>) {
 
 /// Every frame and every name has to be inside the free area.
 fn assert_all_in_view(file: &OpenFile, window: &Window, cx: &App) {
-    let free = free_area(window, cx);
-    for diagram in &file.diagrams {
-        for area in [diagram.frame(), file.name_area(diagram)] {
-            let (start, end) = (file.camera.to_screen(area.origin), file.camera.to_screen(area.bottom_right()));
-            assert!(start.x > free.left() - 0.01 && start.y > free.top() - 0.01, "{start:?} is not in {free:?}");
-            assert!(end.x < free.right() + 0.01 && end.y < free.bottom() + 0.01, "{end:?} is not in {free:?}");
-        }
-    }
+    file.diagrams.iter().for_each(|diagram| assert!(in_view(file, diagram, window, cx), "{}", diagram.name));
+}
+
+/// Whether the free area shows all of a diagram, with its frame and its name.
+fn in_view(file: &OpenFile, diagram: &OpenDiagram, window: &Window, cx: &App) -> bool {
+    let (area, free) = (area(file, diagram), free_area(window, cx).dilate(0.01));
+    let [start, end] = [area.origin, area.bottom_right()].map(|corner| file.camera.to_screen(corner));
+    free.contains(&start) && free.contains(&end)
+}
+
+/// What a diagram takes up on the canvas.
+fn area(file: &OpenFile, diagram: &OpenDiagram) -> Bounds<f32> {
+    diagram.frame().union(&file.name_area(diagram))
 }
 
 #[gpui_kit::test]
@@ -2106,10 +2113,10 @@ async fn reset(cx: &mut TestAppContext) {
             window.pointer_down(at, MouseButton::Right, cx);
             window.pointer_up(at, MouseButton::Right, cx);
             window.render_frame(cx);
-            assert_on_pixel(window.find("frame-rows").bounds().origin, at.map(Pixels::as_f32));
+            assert_on_pixel(window.find("diagram-rows").bounds().origin, at.map(Pixels::as_f32));
             assert_eq!(window.find("Reset layout").bounds().size.height, px(29.));
             window.click("Reset layout", cx);
-            assert!(window.try_find("frame-rows").is_none(), "choosing closes the menu");
+            assert!(window.try_find("diagram-rows").is_none(), "choosing closes the menu");
         })
         .unwrap();
         cx.run_until_parked();
@@ -2169,13 +2176,14 @@ async fn the_reset_button_matches_the_spec(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn only_frames_arranged_by_hand_have_a_menu(cx: &mut TestAppContext) {
+async fn every_frame_has_a_menu(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
     drag_entity((1, 0), (10., 10.), window, &shell, cx);
     let state = |cx: &mut TestAppContext| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            (window.try_find("frame-rows").is_some(), file(&shell, cx).selected.unwrap().0)
+            let rows = ["Rename", "Delete", "Reset layout"].into_iter().filter(|row| window.try_find(*row).is_some());
+            (rows.collect::<Vec<_>>(), file(&shell, cx).selected.unwrap().0)
         })
         .unwrap()
     };
@@ -2193,26 +2201,28 @@ async fn only_frames_arranged_by_hand_have_a_menu(cx: &mut TestAppContext) {
             file.camera.to_screen(file.diagrams[diagram].frame().origin + point(8., 40.)).map(px)
         })
     });
-    assert_eq!(right_click(first, cx), (false, 0));
-    assert_eq!(right_click(second, cx), (true, 1));
+    // Only a diagram that was arranged by hand has something to reset.
+    let (automatic, manual) = (vec!["Rename", "Delete"], vec!["Rename", "Delete", "Reset layout"]);
+    assert_eq!(right_click(first, cx), (automatic, 0));
+    assert_eq!(right_click(second, cx), (manual.clone(), 1));
     // Undoing waits until the menu is closed.
     press(keys!("z"), window, cx);
     assert!(placed(&shell, 1, cx).1);
     press("escape", window, cx);
-    assert_eq!(state(cx), (false, 1));
+    assert_eq!(state(cx), (vec![], 1));
     press(keys!("z"), window, cx);
     assert!(!placed(&shell, 1, cx).1, "the canvas has the focus again");
     press(keys!("shift-z"), window, cx);
 
     let entity = cx.update(|cx| entity_at(file(&shell, cx), 1, 1));
-    assert_eq!(right_click(entity, cx), (false, 1));
+    assert_eq!(right_click(entity, cx), (vec![], 1));
     let empty = cx.update_window(window, |_, window, cx| empty(window, cx)).unwrap();
-    assert_eq!(right_click(empty, cx), (false, 1));
+    assert_eq!(right_click(empty, cx), (vec![], 1));
 
     // Pressing elsewhere closes it, and does what it would do without the menu.
-    assert_eq!(right_click(second, cx), (true, 1));
+    assert_eq!(right_click(second, cx), (manual, 1));
     cx.update_window(window, |_, window, cx| click(first, window, cx)).unwrap();
-    assert_eq!(state(cx), (false, 0));
+    assert_eq!(state(cx), (vec![], 0));
 }
 
 #[gpui_kit::test]
@@ -3435,4 +3445,465 @@ async fn the_picker_matches_the_spec(cx: &mut TestAppContext) {
     scroll(point(px(to_the_edge), px(0.)), cx);
     let entity = cx.update(|cx| on_screen(cx));
     assert!((bounds("colour-picker", cx).right().as_f32() - (entity.left() - 14.)).abs() < 0.01);
+}
+
+/// The names in the diagram list. The one of the selected diagram is in brackets.
+fn listed(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    step(window, cx, |window, cx| {
+        window.render_frame(cx);
+        let Some(list) = window.try_find("diagrams") else { return Vec::new() };
+        let mut buttons = window.find_all_by_role(Role::Tab);
+        buttons.retain(|button| button.bounds().top() > list.bounds().top());
+        let name = |button: &gpui_kit::test::ElementSnapshot| {
+            let name = button.label().unwrap().to_string();
+            if button.selected() == Some(true) { format!("[{name}]") } else { name }
+        };
+        buttons.iter().map(name).collect()
+    })
+}
+
+/// Clicks a diagram in the list, `clicks` times.
+fn click_diagram(id: u64, clicks: usize, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| match clicks {
+        2 => window.double_click(("diagram", id), cx),
+        _ => window.click(("diagram", id), cx),
+    });
+}
+
+/// Opens the menu of a diagram in the list, and chooses a row.
+fn choose(row: &'static str, id: u64, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| window.right_click(("diagram", id), cx));
+    click_on(row, window, cx);
+    assert!(!shows("diagram-rows", window, cx));
+}
+
+/// Types a name into the open field, instead of what it contains.
+fn type_name(name: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| {
+        assert_eq!(window.find("diagram-name").focused(), Some(true));
+        window.press(keys!("a"), cx);
+        window.press("backspace", cx);
+        window.input(name, cx);
+    });
+}
+
+/// A file with empty diagrams of these names, six in a row.
+fn with_diagrams(names: &[&str]) -> KeiFile {
+    let diagram = |(name, i): (&&str, u16)| kei::Diagram {
+        name: name.to_string(),
+        code: "entity-relationship-diagram\n".into(),
+        placement: point(400. * f32::from(i % 6), 300. * f32::from(i / 6)),
+        ..Default::default()
+    };
+    KeiFile { diagrams: names.iter().zip(0..).map(diagram).collect() }
+}
+
+#[gpui_kit::test]
+async fn added_diagrams_cover_nothing(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    assert_eq!(listed(window, cx), ["[Accounts]", "Billing"]);
+    let once = &["Accounts", "Billing", "[Diagram 1]"][..];
+    let twice = &["Accounts", "Billing", "Diagram 1", "[Diagram 2]"];
+    for expected in [once, twice] {
+        click_on("add-diagram", window, cx);
+        assert_eq!(listed(window, cx), expected);
+        // The editor has the focus, and the cursor is where the code goes on.
+        step(window, cx, |window, cx| window.input("a", cx));
+        step(window, cx, |window, cx| {
+            let file = file(&shell, cx);
+            let added = file.diagrams.last().unwrap();
+            assert_eq!(added.code(cx), "entity-relationship-diagram\na");
+            assert!(in_view(file, added, window, cx));
+            assert_eq!(added.placement, added.placement.map(f32::round));
+        });
+        step(window, cx, |window, cx| window.press("backspace", cx));
+    }
+    cx.update(|cx| {
+        let file = file(&shell, cx);
+        let areas = file.diagrams.iter().map(|diagram| area(file, diagram)).collect::<Vec<_>>();
+        for (i, a) in areas.iter().enumerate() {
+            assert!(areas[..i].iter().all(|b| !a.intersects(b)), "{areas:?}");
+        }
+        // Each one stands to the right of the one that was selected.
+        for (left, right) in [(areas[0], areas[2]), (areas[2], areas[3])] {
+            assert!((right.left() - left.right() - 40.).abs() <= 0.5 && (right.top() - left.top()).abs() <= 0.5);
+        }
+        assert!(file.unsaved(cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn added_diagrams_find_room_among_others(cx: &mut TestAppContext) {
+    // The place to the right of the first one is taken, and the names are wider than the frames.
+    let long = "A name that is a good deal wider than the frame of an empty diagram";
+    let mut content = with_diagrams(&["Diagram 1", long, "Diagram 3"]);
+    content.diagrams[1].placement = point(180., 20.);
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    for name in ["Diagram 2", "Diagram 4", "Diagram 5"] {
+        cx.update(|cx| files(&shell, cx)[0].update(cx, |file, _| file.select(DiagramId(0))));
+        click_on("add-diagram", window, cx);
+        cx.update(|cx| {
+            let file = file(&shell, cx);
+            let (added, others) = file.diagrams.split_last().unwrap();
+            assert_eq!(added.name, name);
+            assert!(others.iter().all(|other| !area(file, added).intersects(&area(file, other))));
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn a_diagram_gets_another_name(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    // Fields only learn that they lost the focus in an active window.
+    step(window, cx, |window, _| window.activate_window());
+    // A double click opens the field, with the present name selected.
+    click_diagram(0, 2, window, cx);
+    step(window, cx, |window, cx| window.input(" People and teams ", cx));
+    press("enter", window, cx);
+    assert_eq!(listed(window, cx), ["[People and teams]", "Billing"]);
+    cx.update(|cx| assert!(file(&shell, cx).unsaved(cx)));
+    // The canvas has the focus again.
+    press(keys!("0"), window, cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).camera.zoom, 1.));
+
+    // So does F2, wherever the focus is.
+    let editor = cx.update(|cx| editor(&shell, 0, cx));
+    step(window, cx, |window, cx| editor.focus_handle(cx).focus(window, cx));
+    press("f2", window, cx);
+    type_name("Never", window, cx);
+    // The same key again does not start over.
+    press("f2", window, cx);
+    assert_eq!(step(window, cx, |window, _| window.find("diagram-name").value().unwrap().to_string()), "Never");
+    press("escape", window, cx);
+    assert!(!shows("diagram-name", window, cx));
+    assert_eq!(listed(window, cx), ["[People and teams]", "Billing"]);
+
+    // Going on elsewhere accepts the name.
+    choose("Rename", 1, window, cx);
+    type_name("Money", window, cx);
+    click_diagram(0, 1, window, cx);
+    assert_eq!(listed(window, cx), ["[People and teams]", "Money"]);
+}
+
+#[gpui_kit::test]
+async fn some_names_are_refused(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    step(window, cx, |window, _| window.activate_window());
+    let reason = |cx: &mut TestAppContext| {
+        step(window, cx, |window, _| {
+            let reason = window.try_find("refused")?;
+            assert!(reason.visible());
+            Some(reason.label().unwrap().to_string())
+        })
+    };
+    press("f2", window, cx);
+    for (name, expected) in
+        [("  ", "A diagram needs a name."), ("Billing ", "There is already a diagram called \"Billing\".")]
+    {
+        type_name(name, window, cx);
+        assert_eq!(reason(cx), None, "typing takes the reason away");
+        press("enter", window, cx);
+        assert_eq!(reason(cx).as_deref(), Some(expected));
+        assert!(focused("diagram-name", window, cx));
+    }
+    // Leaving the field gives up a name that is refused.
+    step(window, cx, |window, cx| click(empty(window, cx), window, cx));
+    assert!(!shows("diagram-name", window, cx));
+    assert_eq!(listed(window, cx), ["[Accounts]", "Billing"]);
+
+    // Its own name is always fine. A line break cannot be typed, but it would break the file.
+    cx.update(|cx| {
+        let open = files(&shell, cx)[0].clone();
+        open.update(cx, |file, cx| {
+            let id = file.diagrams[0].id;
+            assert_eq!(file.rename(id, "Accounts\n", cx), Ok(()));
+            for name in ["A\nB", "A\rB"] {
+                assert_eq!(file.rename(id, name, cx), Err("A name has to fit on one line.".into()));
+            }
+            assert_eq!(file.diagrams[0].name, "Accounts");
+        });
+    });
+}
+
+#[gpui_kit::test]
+async fn a_new_name_keeps_the_arrangement(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    let (window, shell) = open(cx).await;
+    drag_entity((1, 1), (40., 10.), window, &shell, cx);
+    let before = (positions(&shell, 1, cx), placed(&shell, 1, cx));
+    assert!(before.1.1);
+    choose("Rename", 1, window, cx);
+    type_name("Money", window, cx);
+    press("enter", window, cx);
+    press(keys!("s"), window, cx);
+    save_at(Some(path.clone()), cx);
+    press(keys!("w"), window, cx);
+    open_path(&path, &shell, window, cx);
+    assert_eq!(listed(window, cx), ["[Accounts]", "Money"]);
+    assert_eq!((positions(&shell, 1, cx), placed(&shell, 1, cx)), before);
+}
+
+#[gpui_kit::test]
+async fn deleting_a_diagram_asks(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_diagrams(&["A", "B", "C", "D"]), Settings::default(), cx).await;
+    let text = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).text(cx));
+    let before = text(cx);
+    choose("Delete", 2, window, cx);
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(detail, "Its code is deleted too, and this cannot be undone.");
+    answer("Delete \"C\"?", "Cancel", cx);
+    assert_eq!(listed(window, cx), ["A", "B", "[C]", "D"]);
+    assert_eq!(text(cx), before);
+
+    choose("Delete", 2, window, cx);
+    answer("Delete \"C\"?", "Delete", cx);
+    assert_eq!(listed(window, cx), ["A", "[B]", "D"]);
+    cx.update(|cx| assert!(file(&shell, cx).unsaved(cx)));
+
+    // The first one has none before it, so the next one is selected.
+    choose("Delete", 0, window, cx);
+    answer("Delete \"A\"?", "Delete", cx);
+    assert_eq!(listed(window, cx), ["[B]", "D"]);
+    // A new diagram never gets the id of a deleted one.
+    click_on("add-diagram", window, cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).selected, Some(DiagramId(4))));
+}
+
+#[gpui_kit::test]
+async fn undoing_skips_deleted_diagrams(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let before = positions(&shell, 0, cx);
+    drag_entity((0, 1), (40., 10.), window, &shell, cx);
+    drag_entity((1, 1), (40., 10.), window, &shell, cx);
+    choose("Delete", 1, window, cx);
+    answer("Delete \"Billing\"?", "Delete", cx);
+    // The canvas has the focus, although the button that had it is gone.
+    press(keys!("z"), window, cx);
+    assert_eq!((positions(&shell, 0, cx), placed(&shell, 0, cx).1), (before, false));
+}
+
+#[gpui_kit::test]
+async fn a_file_can_lose_all_its_diagrams(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("empty.kei");
+    let (window, shell) = open_file(with_diagrams(&["A"]), Settings::default(), cx).await;
+    assert!(!shows("no-diagrams", window, cx));
+    choose("Delete", 0, window, cx);
+    answer("Delete \"A\"?", "Delete", cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).selected, None));
+    // Nothing is left that these could rename.
+    press("f2", window, cx);
+    assert!(!shows("diagram-name", window, cx));
+    press(keys!("s"), window, cx);
+    save_at(Some(path.clone()), cx);
+    press(keys!("w"), window, cx);
+    open_path(&path, &shell, window, cx);
+    assert_eq!((tabs(&shell, cx), notifications(window, cx)), (vec!["[empty.kei]".into()], vec![]));
+    assert_eq!(listed(window, cx), [""; 0]);
+
+    step(window, cx, |window, cx| {
+        let (free, button) = (free_area(window, cx), window.find("add-first"));
+        assert_eq!((button.label(), button.bounds().size.height), (Some("Add diagram"), px(33.)));
+        assert!((button.bounds().center().x.as_f32() - free.center().x).abs() <= 1.);
+    });
+    click_on("add-first", window, cx);
+    assert!(!shows("no-diagrams", window, cx));
+    assert_eq!(listed(window, cx), ["[Diagram 1]"]);
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[0].placement, point(0., 0.)));
+}
+
+#[gpui_kit::test]
+async fn the_list_leads_to_every_diagram(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let away = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| {
+            window.scroll("canvas", ScrollDelta::Pixels(point(px(5000.), px(3000.))), cx);
+            assert!(!in_view(file(&shell, cx), &file(&shell, cx).diagrams[1], window, cx));
+        });
+    };
+    let shown = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| in_view(file(&shell, cx), &file(&shell, cx).diagrams[1], window, cx))
+    };
+    let camera = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    away(cx);
+    click_diagram(1, 1, window, cx);
+    assert!(shown(cx));
+    assert_eq!(listed(window, cx), ["Accounts", "[Billing]"]);
+    let there = camera(cx);
+
+    // With motion, the camera needs some time to get there.
+    let frame_after = |time: Duration, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(time);
+        step(window, cx, |window, cx| window.simulate_next_frame(cx));
+        camera(cx)
+    };
+    cx.update(|cx| cx.set_reduce_motion(false));
+    away(cx);
+    let start = camera(cx);
+    click_diagram(1, 1, window, cx);
+    assert_eq!(camera(cx), start);
+    let halfway = frame_after(Flight::TIME / 2, cx);
+    assert!(halfway != start && halfway != there);
+    assert_eq!(frame_after(Flight::TIME / 2, cx), there);
+    assert!(shown(cx));
+    // Then it rests, and the window has nothing more to draw.
+    cx.update(|cx| assert!(!file(&shell, cx).is_flying()));
+
+    // Whoever moves the camera meanwhile decides where it goes.
+    away(cx);
+    click_diagram(1, 1, window, cx);
+    frame_after(Flight::TIME / 4, cx);
+    away(cx);
+    let moved = camera(cx);
+    assert_eq!(frame_after(Flight::TIME, cx), moved);
+}
+
+#[gpui_kit::test]
+async fn the_zoom_buttons_act_like_the_shortcuts(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let camera = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera);
+    let opened = camera(cx);
+    for (button, keys) in [("zoom-in", keys!("=")), ("zoom-out", keys!("-")), ("actual-size", keys!("0"))] {
+        click_on(button, window, cx);
+        let clicked = camera(cx);
+        assert_ne!(clicked, opened);
+        let label = step(window, cx, |window, _| window.find("actual-size").label().unwrap().to_string());
+        assert_eq!(label, format!("{:.0}%, back to 100%", clicked.zoom * 100.));
+        let all = |cx: &mut TestAppContext| {
+            // This shortcut shows too that the canvas has the focus.
+            press(keys!("1"), window, cx);
+            assert_eq!(camera(cx), opened);
+        };
+        all(cx);
+        press(keys, window, cx);
+        assert_eq!(camera(cx), clicked);
+        all(cx);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    // After the file's tab, its close button, the two buttons for files, the mode and the first diagram.
+    (0..7).for_each(|_| press("tab", window, cx));
+    let delete = if cfg!(target_os = "macos") { "backspace" } else { "delete" };
+    // Both keys mean the diagram that has the focus, not the selected one.
+    press(delete, window, cx);
+    answer("Delete \"Billing\"?", "Cancel", cx);
+    press("f2", window, cx);
+    type_name("Money", window, cx);
+    // In the field, the key deletes text. After the last letter, only the one of a Mac finds some.
+    press(delete, window, cx);
+    assert!(!cx.has_pending_prompt());
+    press("enter", window, cx);
+    let name = if cfg!(target_os = "macos") { "Mone" } else { "Money" };
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[1].name, name));
+
+    // A button for the zoom keeps the focus, to be pressed again.
+    let zoom = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera.zoom);
+    let before = zoom(cx);
+    (0..11).for_each(|_| press("tab", window, cx));
+    assert!(focused("zoom-in", window, cx));
+    press("enter", window, cx);
+    press("enter", window, cx);
+    assert!((zoom(cx) / before - 1.25 * 1.25).abs() < 0.001);
+}
+
+#[gpui_kit::test]
+async fn the_dock_matches_the_spec(cx: &mut TestAppContext) {
+    let mut content = with_diagrams(&["Crafting", "Billing"]);
+    content.diagrams[1].code = "users {}\n???\n".into();
+    let (window, _) = open_file(content, Settings::default(), cx).await;
+    assert_eq!(listed(window, cx), ["[Crafting]", "Billing, with mistakes"]);
+    step(window, cx, |window, cx| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let [first, second] = [0, 1u64].map(|id| window.find(("diagram", id)).bounds());
+        let (list, zoom, free) = (bounds("diagram-list"), bounds("zoom"), free_area(window, cx));
+        for panel in [list, zoom] {
+            assert_eq!((panel.bottom(), panel.size.height), (px(800. - 12.), px(40.)));
+        }
+        assert_eq!(zoom.left() - list.right(), px(8.));
+        // In the middle of what the code panel leaves.
+        assert!(((list.left() + zoom.right()).as_f32() / 2. - free.center().x).abs() <= 1.);
+        assert_eq!(first.origin - list.origin, point(px(5.), px(5.)));
+        let [add, out, percent, closer] = ["add-diagram", "zoom-out", "actual-size", "zoom-in"].map(bounds);
+        for (left, right) in [(first, second), (second, add), (out, percent), (percent, closer)] {
+            assert_eq!((left.size.height, right.left() - left.right()), (px(30.), px(2.)));
+        }
+        assert_eq!((list.right() - add.right(), zoom.right() - closer.right()), (px(5.), px(5.)));
+        assert_eq!(percent.size.width, px(52.));
+
+        // Only the selected diagram is filled, and only the one with a mistake has a dot.
+        let palette = &cx.global::<Look>().palette;
+        let quads = window.painted_quads().into_iter();
+        let quads =
+            quads.map(|quad| (quad.bounds.map(|length| px(length.as_f32() / window.scale_factor())), quad.background));
+        let quads = quads.collect::<Vec<_>>();
+        let filled = |bounds| quads.iter().any(|quad| *quad == (bounds, hsla(palette.accent).into()));
+        assert_eq!([first, second].map(filled), [true, false]);
+        let mut dots = quads.iter().filter(|(_, colour)| *colour == hsla(palette.red).into()).collect::<Vec<_>>();
+        dots.retain(|(bounds, _)| bounds.size == size(px(7.), px(7.)));
+        dots.dedup();
+        let [(dot, _)] = dots[..] else { panic!("{dots:?}") };
+        assert!(second.contains(&dot.center()));
+    });
+
+    // The field takes the place of the button, and the reason stands right above it.
+    let button = step(window, cx, |window, _| window.find(("diagram", 0u64)).bounds());
+    press("f2", window, cx);
+    type_name("Billing", window, cx);
+    press("enter", window, cx);
+    step(window, cx, |window, _| {
+        let (field, reason) = (window.find("diagram-name").bounds(), window.find("refused").bounds());
+        assert_eq!((field.size.height, field.top()), (px(30.), button.top()));
+        assert!(field.size.width >= button.size.width && field.size.width >= px(116.));
+        assert_eq!((field.top() - reason.bottom(), reason.left()), (px(8.), field.left()));
+        assert_eq!(reason.size.height, px(31.));
+    });
+}
+
+#[gpui_kit::test]
+async fn many_diagrams_scroll(cx: &mut TestAppContext) {
+    let names = (1..=30).map(|number| format!("Diagram {number}")).collect::<Vec<_>>();
+    let content = with_diagrams(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    let selected_in_view = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| {
+            let selected = file(&shell, cx).selected.unwrap().0;
+            let (button, list) = (window.find(("diagram", selected)).bounds(), window.find("diagrams").bounds());
+            assert!(window.find("add-diagram").visible() && window.find("zoom-in").visible());
+            assert_eq!(window.find("diagram-list").bounds().left().as_f32(), free_area(window, cx).left());
+            button.left() >= list.left() && button.right() <= list.right()
+        })
+    };
+    assert!(selected_in_view(cx));
+    // The canvas selects a diagram that is far away in the list.
+    let press_name = |diagram: usize, cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| {
+            let file = file(&shell, cx);
+            let at = file.camera.to_screen(file.diagrams[diagram].frame().center()).map(px);
+            click(at, window, cx);
+        });
+    };
+    press_name(29, cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).selected, Some(DiagramId(29))));
+    assert!(selected_in_view(cx));
+    // The user may look at the others, until something changes.
+    step(window, cx, |window, cx| {
+        window.scroll("diagrams", ScrollDelta::Pixels(point(px(900.), px(0.))), cx);
+    });
+    assert!(!selected_in_view(cx));
+    press("f2", window, cx);
+    assert!(shows("diagram-name", window, cx));
+    step(window, cx, |window, _| {
+        let (field, list) = (window.find("diagram-name").bounds(), window.find("diagrams").bounds());
+        assert!(field.left() >= list.left() && field.right() <= list.right());
+    });
+    press("escape", window, cx);
+    assert!(selected_in_view(cx));
+    click_on("add-diagram", window, cx);
+    assert!(selected_in_view(cx));
 }

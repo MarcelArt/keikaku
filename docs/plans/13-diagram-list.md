@@ -1,8 +1,21 @@
 # 13 · Diagram list
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [12](12-arranging.md) · Used by: [18](18-export.md)
+
+## Result
+
+The dock works as described below. It was compared by eye with `design/states.html` in both variants, in a virtual desktop on Linux. The mouse does not work there, so double clicks and the menu are covered by UI tests only.
+
+- Neither this step nor the spec says how a diagram is deleted from the list. A right click on its button opens the same menu as its frame, above the pointer, and the Delete key works while the button has the focus. A diagram can therefore be deleted without a mouse too.
+- The menu of a frame now opens for every diagram. "Reset layout" is in it only if the diagram was arranged by hand.
+- `show` also takes the free area, as `fit` does, because a file does not know the window. The camera flies for 180 ms, frame by frame. Panning, zooming and a press on the canvas end that at once.
+- A new diagram also keeps away from the names above the frames, which can be wider than the frames themselves. It is shown right away.
+- Going on elsewhere while the field is open accepts the name, and gives it up if it is refused.
+- F2 renames the selected diagram wherever the focus is. On a button in the list, it renames that diagram.
+- If the first diagram is deleted, the one after it is selected. Deleting a diagram that is not selected leaves the selection alone.
+- After a click in the dock, the canvas has the focus, so that its shortcuts work. With the keyboard, the zoom buttons keep it.
 
 ## Goal
 

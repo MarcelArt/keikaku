@@ -28,7 +28,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 10 | ✅ Done | [Tabs and saving](10-tabs-and-saving.md) | Open, save and close several files, anywhere on disk | 09 |
 | 11 | ✅ Done | [Session and outside changes](11-session-and-outside-changes.md) | Recent files, last session's tabs, opening from the command line, reload when a file changes | 10 |
 | 12 | ✅ Done | [Arranging by hand](12-arranging.md) | Drag entities and whole diagrams, undo it, reset it, find it again after saving | 10 |
-| 13 | To do | [Diagram list](13-diagram-list.md) | Add, rename, delete and jump to diagrams | 12 |
+| 13 | ✅ Done | [Diagram list](13-diagram-list.md) | Add, rename, delete and jump to diagrams | 12 |
 | 14 | ✅ Done | [Entity colours](14-entity-colours.md) | Pick a colour on the canvas and see it written into the code | 10 |
 | 15 | ✅ Done | [Autocomplete](15-autocomplete.md) | Suggestions for names, colours and types while typing | 09 |
 | 16 | To do | [Built-in themes](16-built-in-themes.md) | The theme menu offers the themes from the agreed list | 03, 11 |

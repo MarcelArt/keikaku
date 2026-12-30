@@ -1,6 +1,9 @@
 //! Which part of the canvas is on screen: the arithmetic of panning and zooming.
 
-use std::ops::RangeInclusive;
+use std::{
+    ops::RangeInclusive,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{Bounds, Point, point};
 
@@ -47,11 +50,43 @@ impl Default for Camera {
     }
 }
 
+/// The camera's way to another place, which takes a short time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Flight {
+    from: Camera,
+    to: Camera,
+    start: Instant,
+}
+
+impl Flight {
+    pub const TIME: Duration = Duration::from_millis(180);
+
+    pub fn new(from: Camera, to: Camera, start: Instant) -> Flight {
+        Flight { from, to, start }
+    }
+
+    /// The camera at `now`, and whether it has arrived. It starts fast and slows down, and every point
+    /// of the canvas moves over the screen in a straight line.
+    pub fn at(self, now: Instant) -> (Camera, bool) {
+        let time = now.saturating_duration_since(self.start).as_secs_f32() / Self::TIME.as_secs_f32();
+        if time >= 1. {
+            return (self.to, true);
+        }
+        let way = 1. - (1. - time).powi(3);
+        let Flight { from, to, .. } = self;
+        let camera =
+            Camera { pan: from.pan + (to.pan - from.pan) * way, zoom: from.zoom + (to.zoom - from.zoom) * way };
+        (camera, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use gpui_kit::{Bounds, Point, bounds, point, size};
 
-    use super::Camera;
+    use super::{Camera, Flight};
 
     fn assert_close(a: Point<f32>, b: Point<f32>) {
         assert!((a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01, "{a:?} is not {b:?}");
@@ -110,5 +145,22 @@ mod tests {
         assert_close(tall.bottom_right(), point(812. + 75., 742.));
         let (zoom, tiny) = on_screen(bounds(point(5000., 5000.), size(20., 10.)));
         assert_eq!((zoom, tiny.size), (1., size(20., 10.)));
+    }
+    #[test]
+    fn flies_straight_and_arrives_exactly() {
+        let [_, from, to, _] = cameras();
+        let start = Instant::now();
+        let flight = Flight::new(from, to, start);
+        assert_eq!(flight.at(start), (from, false));
+        assert_eq!(flight.at(start + Flight::TIME), (to, true));
+        assert_eq!(flight.at(start + 10 * Flight::TIME), (to, true));
+
+        let (halfway, arrived) = flight.at(start + Flight::TIME / 2);
+        assert!(!arrived);
+        for at in [point(0., 0.), point(500., -80.)] {
+            let [start, now, end] = [from, halfway, to].map(|camera| camera.to_screen(at));
+            // After half of the time, it has gone seven eighths of the way.
+            assert_close(now, start + (end - start) * 0.875);
+        }
     }
 }

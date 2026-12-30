@@ -14,6 +14,7 @@ mod camera;
 mod canvas;
 mod code_editor;
 mod colour_picker;
+mod diagram_list;
 mod look;
 mod notification;
 mod open_file;
@@ -29,9 +30,9 @@ use std::{borrow::Cow, ops::RangeInclusive, path::PathBuf, rc::Rc};
 use gpui_kit::component::{ActiveTheme as _, input::ShowCompletions};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Subscription, TestSupportExt as _,
-    Window, black, div, point, px,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, Subscription,
+    TestSupportExt as _, Window, black, div, point, px,
 };
 
 use crate::{settings::Settings, theme::Theme, watch::Watch};
@@ -95,6 +96,15 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         // comes first.
         KeyBinding::new("escape", canvas::ClosePicker, None),
         KeyBinding::new("escape", canvas::CancelDrag, on_canvas),
+        // Everywhere, for the selected diagram.
+        KeyBinding::new("f2", diagram_list::Rename, None),
+        KeyBinding::new("escape", diagram_list::CancelRename, Some(diagram_list::FIELD)),
+        // The key above Enter is called Delete on a Mac.
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "backspace" } else { "delete" },
+            diagram_list::Delete,
+            Some(diagram_list::BUTTON),
+        ),
         // Not with `keys!`, because Cmd+Space belongs to macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
     ]);
@@ -307,6 +317,11 @@ impl Render for Shell {
                 if !canvas.is_some_and(|canvas| canvas.update(cx, |canvas, cx| canvas.cancel_picker(window, cx))) {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &diagram_list::Rename, window, cx| {
+                if let Some(tab) = shell.front() {
+                    tab.list.clone().update(cx, |list, cx| list.rename_selected(window, cx));
+                }
             }));
         // The files go up to the menus.
         let top = div()
@@ -330,6 +345,7 @@ impl Render for Shell {
         whole
             .child(tab.canvas.clone())
             .child(top)
+            .child(tab.list.clone())
             // The last one with buttons, because the Tab key goes no further than the code, where it indents.
             .child(self.code_panel(tab, window, cx))
             .child(self.code_edge(cx))
@@ -347,6 +363,47 @@ fn free_area(window: &Window, cx: &App) -> Bounds<f32> {
     let window = window.viewport_size().map(Pixels::as_f32);
     let start = point(EDGE + code_width(cx) + EDGE, TOP);
     Bounds::from_corners(start, point(window.width - EDGE, window.height - BOTTOM))
+}
+
+/// A panel with a row of `tabs`, which scrolls sideways if there are too many of them, and with
+/// `buttons` after it, which always stay in view. `name` is the id of the row.
+fn row_panel(
+    name: &'static str,
+    tabs: Vec<AnyElement>,
+    scroll: &ScrollHandle,
+    buttons: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
+    let tabs = (!tabs.is_empty()).then(|| {
+        div()
+            .min_w_0()
+            .p(px(4.))
+            .flex()
+            .gap(px(2.))
+            .children(tabs)
+            .id(name)
+            .test_support()
+            .role(Role::TabList)
+            .overflow_x_scroll()
+            .track_scroll(scroll)
+    });
+    // The tabs leave twice the space that belongs between two buttons.
+    let after_tabs = if tabs.is_some() { px(-2.) } else { px(4.) };
+    let buttons = div().flex_none().ml(after_tabs).py(px(4.)).pr(px(4.)).flex().gap(px(2.)).children(buttons);
+    floating(div(), cx).relative().min_w_0().h(px(40.)).flex().children(tabs).child(buttons)
+}
+
+/// What stands in the middle of an empty area: a line of text, and buttons below it.
+fn empty_state(text: &'static str, buttons: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
+    div()
+        .absolute()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .child(div().text_color(cx.theme().muted_foreground).child(text))
+        .child(div().flex().gap(px(8.)).children(buttons))
 }
 
 /// Gives `panel` the look of everything that floats on the canvas, and keeps the mouse from

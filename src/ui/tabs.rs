@@ -21,9 +21,11 @@ use super::{
     BOTTOM, Config, Shell, TOP,
     buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, menu_row, plain_button},
     canvas::Canvas,
-    floating,
-    open_file::OpenFile,
+    diagram_list::DiagramList,
+    empty_state, floating,
+    open_file::{self, OpenFile},
     question::{self, Answer},
+    row_panel,
 };
 use crate::{
     disk::{self, Loaded, Outside},
@@ -42,10 +44,11 @@ const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
 /// How often a change on disk looks whether the question before it is answered.
 const PAUSE: Duration = Duration::from_millis(200);
 
-/// An open file, and the canvas that shows it.
+/// An open file, and the views that belong to it.
 pub struct Tab {
     pub file: Entity<OpenFile>,
     pub canvas: Entity<Canvas>,
+    pub list: Entity<DiagramList>,
     /// Where the file is on disk: its path, and what that leads to if it is a symbolic link.
     places: Vec<PathBuf>,
     /// Draws the window again when the file changes.
@@ -207,8 +210,9 @@ impl Shell {
     fn add_behind(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> Entity<OpenFile> {
         let file = cx.new(|cx| OpenFile::open(loaded, window, cx));
         let canvas = cx.new(|cx| Canvas::new(file.clone(), window, cx));
+        let list = cx.new(|cx| DiagramList::new(file.clone(), canvas.clone(), window, cx));
         let changes = cx.observe(&file, |_, _, cx| cx.notify());
-        self.tabs.push(Tab { file: file.clone(), canvas, places: Vec::new(), _changes: changes });
+        self.tabs.push(Tab { file: file.clone(), canvas, list, places: Vec::new(), _changes: changes });
         self.follow(&file, cx);
         file
     }
@@ -593,44 +597,13 @@ impl Shell {
 impl Shell {
     /// The panel at the top left.
     pub fn files_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs = (0..self.tabs.len()).map(|position| self.tab(position, window, cx)).collect::<Vec<_>>();
-        let tabs = (!tabs.is_empty()).then(|| {
-            div()
-                .min_w_0()
-                .p(px(4.))
-                .flex()
-                .gap(px(2.))
-                .children(tabs)
-                .id("tabs")
-                .test_support()
-                .role(Role::TabList)
-                .overflow_x_scroll()
-                .track_scroll(&self.tabs_scroll)
-        });
+        let tabs = (0..self.tabs.len()).map(|position| self.tab(position, window, cx).into_any_element());
+        let tabs = tabs.collect();
         let new = icon_button("new", "plus", "New file", window, cx)
             .tooltip(|window, cx| Tooltip::new("New file").action(&New, None).build(window, cx))
             .on_click(cx.listener(|shell, _, window, cx| shell.new_file(window, cx)));
-        // The tabs leave twice the space that belongs between two buttons.
-        let after_tabs = if tabs.is_some() { px(-2.) } else { px(4.) };
-        floating(div(), cx)
-            .relative()
-            .min_w_0()
-            .h(px(40.))
-            .flex()
-            .children(tabs)
-            .child(
-                div()
-                    .flex_none()
-                    .ml(after_tabs)
-                    .py(px(4.))
-                    .pr(px(4.))
-                    .flex()
-                    .gap(px(2.))
-                    .child(new)
-                    .child(self.file_menu(window, cx)),
-            )
-            .id("files")
-            .test_support()
+        let buttons = [new.into_any_element(), self.file_menu(window, cx).into_any_element()];
+        row_panel("tabs", tabs, &self.tabs_scroll, buttons, cx).id("files").test_support()
     }
 
     fn tab(&self, position: usize, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -752,18 +725,10 @@ impl Shell {
             .on_click(cx.listener(|shell, _, window, cx| shell.new_file(window, cx)));
         let open = filled(plain_button("open-file", FILLED_RADIUS, window, cx), "Open", false, cx)
             .on_click(cx.listener(|shell, _, window, cx| shell.open(window, cx)));
-        div()
-            .absolute()
+        empty_state("No file is open", [new.into_any_element(), open.into_any_element()], cx)
             .top(px(TOP))
             .bottom(px(BOTTOM))
             .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .child(div().text_color(cx.theme().muted_foreground).child("No file is open"))
-            .child(div().flex().gap(px(8.)).child(new).child(open))
             .id("nothing-open")
             .test_support()
     }
@@ -838,8 +803,7 @@ fn listed(names: &[String]) -> String {
 
 /// The content of a new file: one empty diagram.
 fn empty() -> KeiFile {
-    let code = "entity-relationship-diagram\n".into();
-    KeiFile { diagrams: vec![kei::Diagram { name: "Diagram 1".into(), code, ..Default::default() }] }
+    KeiFile { diagrams: vec![open_file::empty_diagram("Diagram 1".into())] }
 }
 
 /// Puts the file at `path` first in the list of recent files.
