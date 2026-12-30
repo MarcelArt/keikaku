@@ -15,9 +15,10 @@ use super::{
     look::{self, Look},
 };
 use crate::{
+    colour::Colour,
     diagram_kind::DiagramKind,
     disk::Loaded,
-    erd::{self, Erd},
+    erd::{self, Erd, edit},
     kei::{self, KeiFile},
     layout,
     scene::{self, Font, Measure, Scene, Shape},
@@ -71,6 +72,9 @@ pub struct OpenDiagram {
     /// Where the entities are, in the order of `drawn`.
     pub positions: Vec<Point<f32>>,
     pub scene: Rc<Scene>,
+    /// The entity whose colour was the last change of the code, and the code since then. `None` if
+    /// something else has changed.
+    coloured: Option<(String, String)>,
     /// Works out the layout for `erd`. A newer one replaces it, which stops it.
     arranging: Option<Task<()>>,
     /// Follows the changes of the code for as long as the diagram is open.
@@ -150,7 +154,11 @@ impl OpenFile {
     }
 
     pub fn selected_diagram(&self) -> Option<&OpenDiagram> {
-        self.diagrams.iter().find(|diagram| self.selected == Some(diagram.id))
+        self.diagram(self.selected?)
+    }
+
+    pub fn diagram(&self, id: DiagramId) -> Option<&OpenDiagram> {
+        self.diagrams.iter().find(|diagram| diagram.id == id)
     }
 
     /// Selects a diagram, and none of its entities unless it was selected already.
@@ -170,6 +178,25 @@ impl OpenFile {
         self.selected_entity = Some(name.into());
     }
 
+    /// Writes the colour of an entity into the code of its diagram, or takes it out with `None`. This
+    /// is one step in the history of the diagram's editor.
+    pub fn set_colour(
+        &mut self,
+        id: DiagramId,
+        entity: &str,
+        colour: Option<Colour>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        // Not from `erd`, which learns of a change a little later than the editor.
+        let code = diagram.code(cx);
+        let erd = read(&code);
+        let Some(edit) = erd.entity(entity).and_then(|entity| edit::set_colour(&code, entity, colour)) else { return };
+        diagram.editor.update(cx, |state, cx| state.replace_ranges([edit], window, cx));
+        diagram.coloured = Some((entity.into(), diagram.code(cx)));
+    }
+
     /// The line of code that names the selected entity, counted from 0.
     pub fn selected_line(&self, cx: &App) -> Option<usize> {
         let diagram = self.selected_diagram()?;
@@ -177,19 +204,35 @@ impl OpenFile {
         Some(code_editor::line(&diagram.editor, entity.name_span.start, cx))
     }
 
-    /// The outline around the selected entity, measured from the diagram's placement.
-    pub fn outline(&self, cx: &App) -> Option<Shape> {
+    /// The selected entity as the canvas shows it, and its box, measured from the diagram's placement.
+    fn selected_box(&self) -> Option<(&erd::Entity, Bounds<f32>)> {
         let diagram = self.selected_diagram()?;
         let name = self.selected_entity.as_deref()?;
         let mut entities = diagram.drawn.entities.iter().zip(&diagram.scene.entities);
         let (entity, bounds) = entities.find(|(entity, _)| entity.name == name)?;
-        Some(scene::outline(entity, *bounds, &cx.global::<Look>().palette))
+        Some((entity, *bounds))
+    }
+
+    /// The outline around the selected entity, measured from the diagram's placement.
+    pub fn outline(&self, cx: &App) -> Option<Shape> {
+        let (entity, bounds) = self.selected_box()?;
+        Some(scene::outline(entity, bounds, &cx.global::<Look>().palette))
+    }
+
+    /// Where the selected entity is in the window, in pixels.
+    pub fn selected_on_screen(&self) -> Option<Bounds<f32>> {
+        let (_, bounds) = self.selected_box()?;
+        let bounds = bounds + self.selected_diagram()?.placement;
+        let [start, end] = [bounds.origin, bounds.bottom_right()].map(|corner| self.camera.to_screen(corner));
+        Some(Bounds::from_corners(start, end))
     }
 
     /// Follows a change of a diagram's code. The scene stays as it was until the new layout is there.
     fn code_changed(&mut self, id: DiagramId, cx: &mut Context<Self>) {
         let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
-        diagram.erd = Rc::new(read(&diagram.code(cx)));
+        let code = diagram.code(cx);
+        diagram.erd = Rc::new(read(&code));
+        diagram.coloured.take_if(|(_, coloured)| *coloured != code);
         code_editor::underline(&diagram.editor, &diagram.erd.problems, cx);
         let boxes = Boxes::of(&diagram.erd, &*self.measure);
         if boxes == diagram.boxes {
@@ -264,6 +307,7 @@ impl OpenDiagram {
             boxes,
             positions,
             scene,
+            coloured: None,
             arranging: None,
             _changes: changes,
         }
@@ -271,6 +315,11 @@ impl OpenDiagram {
 
     pub fn code(&self, cx: &App) -> String {
         self.editor.read(cx).text().to_string()
+    }
+
+    /// Whether the last change of the code was the colour of this entity.
+    pub fn just_coloured(&self, entity: &str) -> bool {
+        self.coloured.as_ref().is_some_and(|(coloured, _)| coloured == entity)
     }
 
     /// Draws what the code contains now. `boxes` and `positions` have to belong to it.

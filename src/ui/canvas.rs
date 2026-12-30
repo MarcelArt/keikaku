@@ -13,13 +13,14 @@ use gpui_kit::{
 
 use super::{
     camera::Camera,
+    colour_picker::{self, ColourPicker},
     free_area,
     look::{self, hsla},
     open_file::{DiagramId, NAME, OpenFile},
 };
 use crate::scene::{Font, Scene, Shape};
 
-gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll]);
+gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, ClosePicker]);
 
 /// Where the canvas's shortcuts apply.
 pub const CONTEXT: &str = "Canvas";
@@ -53,6 +54,8 @@ pub struct Canvas {
     pan: Option<Pan>,
     /// The click on a diagram, until the button is released or the pointer has moved too far.
     click: Option<Click>,
+    /// Beside the selected entity, once that was clicked.
+    picker: Option<Entity<ColourPicker>>,
     /// Whether the Space key is held, so that a drag pans wherever it starts.
     space: bool,
     _subscriptions: [Subscription; 3],
@@ -75,7 +78,13 @@ impl Canvas {
     pub fn new(file: Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let subscriptions = [
-            cx.observe(&file, |_, _, cx| cx.notify()),
+            cx.observe_in(&file, window, |canvas, _, window, cx| {
+                // Another entity may be selected now, or this one may be gone from the code.
+                if canvas.picker.as_ref().is_some_and(|picker| !picker.read(cx).is_current(cx)) {
+                    canvas.close_picker(window, cx);
+                }
+                cx.notify();
+            }),
             // Without the focus, nobody would tell that the key was released.
             cx.on_blur(&focus, window, |canvas, _, _| canvas.space = false),
             // Some systems only decide how large the window is after it has opened.
@@ -85,7 +94,7 @@ impl Canvas {
                 }
             }),
         ];
-        Self { file, focus, pan: None, click: None, space: false, _subscriptions: subscriptions }
+        Self { file, focus, pan: None, click: None, picker: None, space: false, _subscriptions: subscriptions }
     }
 
     fn move_camera(&self, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
@@ -152,12 +161,44 @@ impl Canvas {
         }
         let Some(click) = self.click.take() else { return };
         self.file.update(cx, |file, cx| {
-            match click.entity {
-                Some(entity) => file.select_entity(&entity, window, cx),
+            match &click.entity {
+                Some(entity) => file.select_entity(entity, window, cx),
                 None => file.selected_entity = None,
             }
             cx.notify();
         });
+        self.picker =
+            click.entity.and_then(|entity| ColourPicker::new(&self.file, &entity, self.focus.clone(), window, cx));
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.take() else { return };
+        // What has the focus in there disappears, and with it all shortcuts.
+        if picker.read(cx).focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the colour picker, without what was typed into its hex field. `false` if it is not open.
+    pub fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = &self.picker else { return false };
+        // The field is about to lose the focus, which would apply it.
+        picker.update(cx, |picker, cx| picker.reset_hex(window, cx));
+        self.close_picker(window, cx);
+        true
+    }
+
+    /// Closes the colour picker because the user goes on elsewhere.
+    fn leave_picker(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The middle button only pans.
+        if event.button == MouseButton::Middle {
+            return;
+        }
+        if let Some(picker) = &self.picker {
+            picker.update(cx, |picker, cx| picker.leave_hex(window, cx));
+        }
+        self.close_picker(window, cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -185,7 +226,21 @@ impl Focusable for Canvas {
 }
 
 impl Render for Canvas {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = self.file.read(cx).selected_on_screen();
+        let picker = self.picker.clone().zip(entity).map(|(picker, entity)| {
+            let at = colour_picker::place(entity, picker.read(cx).size(cx), free_area(window, cx));
+            let at = at.map(px);
+            div().absolute().left(at.x).top(at.y).child(picker).on_mouse_down_out(cx.listener(Self::leave_picker))
+        });
+        // Apart from the canvas, so that keys pressed in the picker do nothing there.
+        div().size_full().relative().child(self.surface(cx)).children(picker)
+    }
+}
+
+impl Canvas {
+    /// The canvas without what floats on it.
+    fn surface(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let press = |canvas: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
             canvas.press(event, cx);
         };

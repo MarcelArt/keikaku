@@ -8,11 +8,14 @@ use gpui_kit::component::{
     highlighter::{Diagnostic, DiagnosticSeverity},
     input::{
         CompletionProvider, Editor, EditorState, FoldRange, GutterStyle, HighlightStyleResolver, InputEdit,
-        InputHighlighter, LineDecoration, LineDecorationProvider, Rope, RopeExt as _, TabSize,
+        InputHighlighter, LineDecoration, LineDecorationProvider, Rope, RopeExt as _, TabSize, Undo,
     },
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, HighlightStyle, Hsla, SharedString, Task, WeakEntity, Window, div, px, relative};
+use gpui_kit::{
+    App, Context, Entity, Focusable as _, HighlightStyle, Hsla, SharedString, Task, WeakEntity, Window, div, px,
+    relative,
+};
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use super::{
@@ -99,6 +102,12 @@ pub fn jump(editor: &Entity<EditorState>, offset: usize, window: &mut Window, cx
         let position = state.text().offset_to_position(offset);
         state.set_cursor_position(position, window, cx);
     });
+}
+
+/// Takes back the last change. This only works while the editor is on screen, because the kit offers
+/// it as an action and nothing else.
+pub fn undo(editor: &Entity<EditorState>, window: &mut Window, cx: &mut App) {
+    editor.focus_handle(cx).dispatch_action(&Undo, window, cx);
 }
 
 /// The line that `offset` is in, counted from 0.

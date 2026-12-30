@@ -147,6 +147,16 @@ impl Colour {
     }
 }
 
+/// As it is written in the code.
+impl fmt::Display for Colour {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Named(name) => f.write_str(name.name()),
+            Self::Hex(hex) => hex.fmt(f),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Colour, Hex, NamedColour};
@@ -172,6 +182,8 @@ mod tests {
     #[test]
     fn writes_codes() {
         assert_eq!(Hex(0x00a1ff).to_string(), "#00a1ff");
+        assert_eq!(Colour::Hex(Hex(0x00a1ff)).to_string(), "#00a1ff");
+        assert_eq!(Colour::Named(NamedColour::Teal).to_string(), "teal");
         assert_eq!(serde_json::to_string(&Hex(0xaabbcc)).unwrap(), "\"#aabbcc\"");
         assert_eq!(serde_json::from_str::<Hex>("\"#abc\"").unwrap(), Hex(0xaabbcc));
     }

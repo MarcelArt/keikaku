@@ -1,8 +1,18 @@
 # 14 · Entity colours
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [10](10-tabs-and-saving.md)
+
+## Result
+
+A click on an entity opens the picker beside it, and every choice is written into the code. Checked by eye against the mock-up in both variants on Linux, except for the pointer (hovering, tooltips), which only the UI tests cover.
+
+- The spec does not describe "Undo colour". It is a row below the hex field that looks like "No colour", and the picker grows by it. The outline in `accent` also marks "No colour" and the hex field when they are the current choice.
+- `set_colour` takes the parsed entity instead of its spans, and gives no edit if nothing would change. Beyond the table below, it replaces every `color` in the brackets, because the last one counts. The new line for an entity without a declaration quotes a name that would be read as a keyword, such as `title`, and ends in `{}` if a block above was never closed.
+- The hex field has no context menu, because a click in the kit's menu would close the picker.
+- Leaving the hex field for another app applies nothing.
+- Nothing can be dragged yet. The picker closes on every press outside it except with the middle button, so step 12 needs nothing more for that.
 
 ## Goal
 

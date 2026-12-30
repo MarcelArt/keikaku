@@ -30,11 +30,11 @@ use super::{
     open_file::OpenFile,
 };
 use crate::{
-    colour::NamedColour,
+    colour::{Hex, NamedColour},
     kei::{self, KeiFile},
     scene::Shape,
     settings::Settings,
-    theme::{Mode, Theme},
+    theme::{Mode, Palette, Theme},
 };
 
 const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
@@ -757,6 +757,8 @@ async fn jumps_far_into_code_that_was_never_shown(cx: &mut TestAppContext) {
         let editor = editor(&shell, 1, cx);
         assert_eq!(cursor(&editor, cx), ("entity_0 > \"last one\"".into(), 11));
         assert!(shows_cursor(&editor, cx));
+        // The colour picker covers the entities beside it.
+        window.press("escape", cx);
         click(entity_at(file(&shell, cx), 1, 0), window, cx);
         assert_eq!(cursor(&editor, cx), ("entity_0 {".into(), 0));
         assert!(shows_cursor(&editor, cx));
@@ -1777,4 +1779,421 @@ async fn write_large_sample(cx: &mut TestAppContext) {
     }
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/large.kei");
     std::fs::write(path, kei::write(&content)).unwrap();
+}
+
+/// Does something in the window, and waits for everything that follows from it.
+fn step<T>(window: AnyWindowHandle, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+    let result = cx.update_window(window, |_, window, cx| act(window, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+    result
+}
+
+/// Clicks an entity of the first diagram, which opens the colour picker beside it.
+fn pick(entity: usize, window: AnyWindowHandle, shell: &Entity<Shell>, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| {
+        window.render_frame(cx);
+        click(entity_at(file(shell, cx), 0, entity), window, cx);
+    });
+    assert!(shows("colour-picker", window, cx));
+}
+
+/// Clicks a button or a field.
+fn click_on(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| window.click(id, cx));
+}
+
+fn shows(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    step(window, cx, |window, _| window.try_find(id).is_some())
+}
+
+fn focused(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    step(window, cx, |window, _| window.find(id).focused() == Some(true))
+}
+
+/// Which choices in the colour picker are marked as the current one.
+fn marked(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<&'static str> {
+    let choices = NamedColour::ALL.map(NamedColour::name).into_iter().chain(["no-colour"]);
+    step(window, cx, |window, _| choices.filter(|id| window.find(*id).checked() == Some(true)).collect())
+}
+
+/// Types `text` into the hex field, instead of what it contains.
+fn type_hex(text: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| {
+        window.click("hex", cx);
+        window.press(keys!("a"), cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
+    });
+}
+
+fn hex_field(window: AnyWindowHandle, cx: &mut TestAppContext) -> String {
+    step(window, cx, |window, _| window.find("hex").value().unwrap_or_default().to_string())
+}
+
+/// The code of the first diagram.
+fn code(shell: &Entity<Shell>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| file(shell, cx).diagrams[0].code(cx))
+}
+
+/// What the entities of the first diagram are filled with.
+fn entity_fills(shell: &Entity<Shell>, cx: &mut TestAppContext) -> Vec<Hex> {
+    cx.update(|cx| {
+        let scene = &file(shell, cx).diagrams[0].scene;
+        let fill = |bounds: &Bounds<f32>| {
+            scene.shapes.iter().find_map(|shape| match shape {
+                Shape::Box { bounds: own, fill, .. } if own == bounds => *fill,
+                _ => None,
+            })
+        };
+        scene.entities.iter().map(|bounds| fill(bounds).expect("every entity is filled")).collect()
+    })
+}
+
+/// What an entity in pastel is filled with.
+fn pastel(colour: Hex, palette: &Palette) -> Hex {
+    palette.panel.mix(colour, 0.2)
+}
+
+fn palette(cx: &mut TestAppContext) -> Palette {
+    cx.update(|cx| cx.global::<Look>().palette.clone())
+}
+
+#[gpui_kit::test]
+async fn a_colour_goes_into_the_code(cx: &mut TestAppContext) {
+    let before = "// All of them\nusers  {\n  id uuid // é\n}\nteams {}\n";
+    let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+    let with = |colour: &str| before.replace("users ", &format!("users [color: {colour}] "));
+    let palette = palette(cx);
+    pick(0, window, &shell, cx);
+    assert_eq!(marked(window, cx), ["no-colour"]);
+    click_on("blue", window, cx);
+    assert_eq!(code(&shell, cx), with("blue"));
+    assert_eq!(entity_fills(&shell, cx), [pastel(palette.blue, &palette), palette.panel]);
+    assert_eq!(marked(window, cx), ["blue"]);
+    cx.update(|cx| {
+        assert_eq!(suggested(&shell, cx), [""; 0]);
+        assert!(file(&shell, cx).unsaved(cx));
+    });
+    // The canvas has the focus again, and the picker stays.
+    assert!(focused("canvas", window, cx));
+
+    // Each choice is one step in the history of the code.
+    click_on("red", window, cx);
+    assert_eq!(code(&shell, cx), with("red"));
+    step(window, cx, |window, cx| editor(&shell, 0, cx).focus_handle(cx).focus(window, cx));
+    press(keys!("z"), window, cx);
+    assert_eq!(code(&shell, cx), with("blue"));
+    assert_eq!(marked(window, cx), ["blue"]);
+    press(keys!("z"), window, cx);
+    assert_eq!(code(&shell, cx), before);
+    assert_eq!(entity_fills(&shell, cx), [palette.panel; 2]);
+    cx.update(|cx| assert!(!file(&shell, cx).unsaved(cx)));
+
+    press(keys!("shift-z"), window, cx);
+    assert_eq!(code(&shell, cx), with("blue"));
+    click_on("no-colour", window, cx);
+    assert_eq!(code(&shell, cx), before);
+    assert_eq!(marked(window, cx), ["no-colour"]);
+}
+
+#[gpui_kit::test]
+async fn the_hex_field_takes_codes_only(cx: &mut TestAppContext) {
+    let before = "users [icon: user] {}\nteams {}\n";
+    let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+    let with = |hex: &str| before.replace("user]", &format!("user, color: {hex}]"));
+    let palette = palette(cx);
+    pick(0, window, &shell, cx);
+    for wrong in ["#1e66", "1e66f5", "blue", ""] {
+        type_hex(wrong, window, cx);
+        press("enter", window, cx);
+        assert_eq!(code(&shell, cx), before, "{wrong:?}");
+        assert!(focused("hex", window, cx), "{wrong:?} keeps the field open");
+        assert_eq!(hex_field(window, cx), wrong);
+    }
+    type_hex("#1e66f5", window, cx);
+    assert_eq!(code(&shell, cx), before);
+    press("enter", window, cx);
+    assert_eq!(code(&shell, cx), with("#1e66f5"));
+    assert_eq!(entity_fills(&shell, cx)[0], pastel(Hex(0x1e66f5), &palette));
+    assert_eq!(hex_field(window, cx), "#1e66f5");
+    assert_eq!(marked(window, cx), [""; 0]);
+    assert!(focused("canvas", window, cx));
+
+    // The short form, by leaving the field with the Tab key. The focus goes on to the next button.
+    // Fields only learn that they lost the focus while their window is active.
+    step(window, cx, |window, _| window.activate_window());
+    type_hex("#AbC", window, cx);
+    // The user may only be looking up the rest of it in another app.
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    assert_eq!(code(&shell, cx), with("#1e66f5"));
+    step(window, cx, |window, _| window.activate_window());
+    press("tab", window, cx);
+    assert_eq!(code(&shell, cx), with("#aabbcc"));
+    assert_eq!(hex_field(window, cx), "#aabbcc");
+    assert!(focused("no-colour", window, cx));
+
+    // The shade of a named colour depends on the theme, so the field shows none.
+    click_on("green", window, cx);
+    assert_eq!(hex_field(window, cx), "");
+
+    // A click elsewhere leaves the field too, and closes the picker.
+    type_hex("#123456", window, cx);
+    step(window, cx, |window, cx| click(empty(window, cx), window, cx));
+    assert!(!shows("colour-picker", window, cx));
+    assert_eq!(code(&shell, cx), with("#123456"));
+    pick(0, window, &shell, cx);
+    type_hex("#654321", window, cx);
+    step(window, cx, |window, cx| click(entity_at(file(&shell, cx), 0, 1), window, cx));
+    assert_eq!(code(&shell, cx), with("#654321"));
+
+    // Escape gives up what was typed.
+    pick(0, window, &shell, cx);
+    type_hex("#ffffff", window, cx);
+    press("escape", window, cx);
+    assert!(!shows("colour-picker", window, cx));
+    assert_eq!(code(&shell, cx), with("#654321"));
+    assert!(focused("canvas", window, cx));
+}
+
+#[gpui_kit::test]
+async fn an_entity_without_a_declaration_gets_one(cx: &mut TestAppContext) {
+    let before = "users > teams\n";
+    let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+    let palette = palette(cx);
+    pick(1, window, &shell, cx);
+    click_on("blue", window, cx);
+    assert_eq!(code(&shell, cx), format!("{before}teams [color: blue]\n"));
+    assert_eq!(entity_fills(&shell, cx), [palette.panel, pastel(palette.blue, &palette)]);
+    cx.update(|cx| {
+        assert_eq!(drawn(&shell, 0, cx), ["users", "teams"]);
+        assert_eq!(file(&shell, cx).selected_line(cx), Some(1));
+    });
+    click_on("purple", window, cx);
+    assert_eq!(code(&shell, cx), format!("{before}teams [color: purple]\n"));
+}
+
+#[gpui_kit::test]
+async fn named_colours_follow_the_theme(cx: &mut TestAppContext) {
+    let settings = Settings { mode: Mode::Light, ..Settings::default() };
+    let (window, shell) = open_file(with_code("users {}\nteams [color: #1e66f5]\n"), settings, cx).await;
+    let Theme { light, dark, .. } = Theme::default();
+    let (light, dark) = (light.unwrap(), dark.unwrap());
+    let fills = |palette: &Palette| [palette.blue, Hex(0x1e66f5)].map(|colour| pastel(colour, palette));
+    pick(0, window, &shell, cx);
+    click_on("blue", window, cx);
+    let before = code(&shell, cx);
+    assert_eq!(entity_fills(&shell, cx), fills(&light));
+    click_on("mode", window, cx);
+    click_on("Dark", window, cx);
+    assert_ne!(light.blue, dark.blue);
+    assert_eq!(entity_fills(&shell, cx), fills(&dark));
+    assert_eq!(code(&shell, cx), before);
+}
+
+#[gpui_kit::test]
+async fn undo_colour_is_there_until_the_next_change(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    let offered = |cx: &mut TestAppContext| shows("undo-colour", window, cx);
+    pick(0, window, &shell, cx);
+    assert!(!offered(cx));
+    click_on("no-colour", window, cx);
+    assert!(!offered(cx), "nothing has changed");
+    click_on("blue", window, cx);
+    click_on("red", window, cx);
+    click_on("undo-colour", window, cx);
+    assert_eq!(code(&shell, cx), "users [color: blue] {}\nteams {}\n");
+    assert!(!offered(cx), "undoing is a change too");
+    assert!(focused("canvas", window, cx));
+
+    // It belongs to the entity that got the colour, however often the picker opens.
+    click_on("green", window, cx);
+    press("escape", window, cx);
+    pick(1, window, &shell, cx);
+    assert!(!offered(cx));
+    press("escape", window, cx);
+    pick(0, window, &shell, cx);
+    assert!(offered(cx));
+
+    // Afterwards the code may be the same again, but undoing would take back something else.
+    let green = code(&shell, cx);
+    step(window, cx, |window, cx| type_at_end("x", &shell, 0, window, cx));
+    assert!(!offered(cx));
+    press("backspace", window, cx);
+    assert_eq!(code(&shell, cx), green);
+    assert!(!offered(cx));
+}
+
+#[gpui_kit::test]
+async fn the_picker_closes(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let is_open = |cx: &mut TestAppContext| shows("colour-picker", window, cx);
+    // With the focus in the code, where a click on the entity has put it.
+    pick(1, window, &shell, cx);
+    press("escape", window, cx);
+    assert!(!is_open(cx));
+    step(window, cx, |window, cx| {
+        assert!(editor(&shell, 0, cx).focus_handle(cx).is_focused(window));
+        assert_eq!(file(&shell, cx).selected_entity.as_deref(), Some("teams"));
+    });
+
+    // A click on the code, on the canvas, or on the empty part of a diagram.
+    let elsewhere = step(window, cx, |window, cx| {
+        let file = file(&shell, cx);
+        let corner = file.camera.to_screen(file.diagrams[0].frame().origin + point(6., 6.)).map(px);
+        [window.find("code").bounds().center(), empty(window, cx), corner]
+    });
+    for at in elsewhere {
+        pick(1, window, &shell, cx);
+        step(window, cx, |window, cx| click(at, window, cx));
+        assert!(!is_open(cx), "{at:?}");
+    }
+
+    // While an entity is dragged. That does not open it either.
+    pick(1, window, &shell, cx);
+    let start = cx.update(|cx| entity_at(file(&shell, cx), 0, 1));
+    let end = start + point(px(20.), px(0.));
+    step(window, cx, |window, cx| {
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(end, Some(MouseButton::Left), cx);
+    });
+    assert!(!is_open(cx));
+    step(window, cx, |window, cx| window.pointer_up(end, MouseButton::Left, cx));
+    assert!(!is_open(cx));
+
+    // Another entity takes it over, also in another diagram.
+    pick(1, window, &shell, cx);
+    step(window, cx, |window, cx| click(entity_at(file(&shell, cx), 1, 0), window, cx));
+    let label = |cx: &mut TestAppContext| {
+        step(window, cx, |window, _| window.find("colour-picker").label().map(str::to_string))
+    };
+    assert_eq!(label(cx).as_deref(), Some("Colour of customers"));
+
+    // A click between its buttons does not reach the canvas.
+    step(window, cx, |window, cx| {
+        let edge = window.find("colour-picker").bounds().origin + point(px(3.), px(3.));
+        click(edge, window, cx);
+    });
+    assert_eq!(label(cx).as_deref(), Some("Colour of customers"));
+}
+
+#[gpui_kit::test]
+async fn the_picker_closes_when_its_entity_is_gone(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    pick(1, window, &shell, cx);
+    // The cursor is at the start of the name.
+    step(window, cx, |window, cx| window.input("x", cx));
+    assert_eq!(code(&shell, cx), "users {}\nxteams {}\n");
+    assert!(!shows("colour-picker", window, cx));
+    press("backspace", window, cx);
+    assert!(!shows("colour-picker", window, cx));
+}
+
+#[gpui_kit::test]
+async fn the_picker_works_without_a_mouse(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n"), Settings::default(), cx).await;
+    pick(0, window, &shell, cx);
+    click_on("red", window, cx);
+    for id in NamedColour::ALL.map(NamedColour::name).into_iter().chain(["hex", "no-colour", "undo-colour"]) {
+        press("tab", window, cx);
+        assert!(focused(id, window, cx), "{id}");
+    }
+    press("enter", window, cx);
+    assert_eq!(code(&shell, cx), "users {}\n");
+    press("tab", window, cx);
+    press("tab", window, cx);
+    press("space", window, cx);
+    assert_eq!(code(&shell, cx), "users [color: orange] {}\n");
+
+    // The Space key was for the button, so a press on the entity is still a click.
+    press("escape", window, cx);
+    pick(0, window, &shell, cx);
+}
+
+#[gpui_kit::test]
+async fn the_pointer_shows_the_name_of_a_colour(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n"), Settings::default(), cx).await;
+    let (border, panel) = (hsla(palette(cx).border), hsla(palette(cx).panel));
+    pick(0, window, &shell, cx);
+    let outlined = |cx: &mut TestAppContext| {
+        step(window, cx, |window, _| {
+            let (around, scale) = (window.find("teal").bounds().dilate(px(3.)), window.scale_factor());
+            let quads = window.painted_quads().into_iter().filter(|quad| quad.border_color == border);
+            quads.map(|quad| quad.bounds.map(|length| px(length.as_f32() / scale))).any(|bounds| bounds == around)
+        })
+    };
+    // The kit's tooltips cannot be found by their id.
+    let panels = |cx: &mut TestAppContext| {
+        let is_panel = |quad: &gpui_kit::Quad| quad.background == panel.into();
+        step(window, cx, |window, _| window.painted_quads().into_iter().filter(is_panel).count())
+    };
+    let before = panels(cx);
+    assert!(!outlined(cx));
+    step(window, cx, |window, cx| window.hover("teal", cx));
+    assert!(outlined(cx));
+    assert_eq!(panels(cx), before);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(panels(cx) > before);
+}
+
+#[gpui_kit::test]
+async fn the_picker_matches_the_spec(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users [color: teal] {}\n"), Settings::default(), cx).await;
+    let palette = palette(cx);
+    let on_screen = |cx: &App| file(&shell, cx).selected_on_screen().unwrap();
+    pick(0, window, &shell, cx);
+    let before = step(window, cx, |window, cx| {
+        let at = |id: &'static str| window.find(id).bounds();
+        let (entity, picker) = (on_screen(cx).map(px), at("colour-picker"));
+        assert_eq!((picker.left(), picker.top()), (entity.right() + px(14.), entity.top()));
+        assert_eq!(picker.size, size(px(166.), px(147.)));
+
+        let scale = window.scale_factor();
+        let painted = window.painted_quads().into_iter();
+        let painted = painted.map(|quad| (quad.bounds.map(|length| px(length.as_f32() / scale)), quad));
+        let painted = painted.collect::<Vec<_>>();
+        for (i, colour) in NamedColour::ALL.into_iter().enumerate() {
+            let block = at(colour.name());
+            // Three in a row, in the middle between the edges.
+            let place = picker.origin + point(px(14. + 48. * (i % 3) as f32), px(11. + 31. * (i / 3) as f32));
+            assert_eq!(block, Bounds::new(place, size(px(42.), px(25.))), "{}", colour.name());
+            let fill = hsla(palette.named(colour)).into();
+            assert!(painted.iter().any(|(bounds, quad)| *bounds == block && quad.background == fill));
+            assert_eq!(window.find(colour.name()).label(), Some(colour.name()));
+        }
+        // Only the current one has an outline, which may be painted in several parts.
+        let accent = hsla(palette.accent);
+        let outlined =
+            painted.iter().filter(|(bounds, quad)| picker.contains(&bounds.center()) && quad.border_color == accent);
+        let mut outlined = outlined.map(|(bounds, _)| *bounds).collect::<Vec<_>>();
+        outlined.dedup();
+        assert_eq!(outlined, [at("teal").dilate(px(3.5))]);
+
+        let (hex, none) = (at("hex"), at("no-colour"));
+        assert_eq!((hex.left(), hex.size), (picker.left() + px(11.), size(px(76.), px(28.))));
+        assert_eq!(hex.top(), at("gray").bottom() + px(10.));
+        assert_eq!((none.left(), none.right()), (hex.right() + px(4.), picker.right() - px(11.)));
+        assert_eq!((none.top(), none.size.height), (hex.top(), px(28.)));
+        picker
+    });
+
+    // It grows by the button that takes the colour back.
+    click_on("blue", window, cx);
+    let bounds = |id: &'static str, cx: &mut TestAppContext| step(window, cx, |window, _| window.find(id).bounds());
+    let (picker, undo) = (bounds("colour-picker", cx), bounds("undo-colour", cx));
+    assert_eq!((picker.origin, picker.size.height), (before.origin, before.size.height + px(32.)));
+    assert_eq!((undo.top(), undo.size.height), (bounds("hex", cx).bottom() + px(4.), px(28.)));
+    assert_eq!(undo.bottom(), picker.bottom() - px(11.));
+
+    // It follows the entity, and goes to its left side when there is no room on the right.
+    let scroll = |by: Point<Pixels>, cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| window.scroll("canvas", ScrollDelta::Pixels(by), cx));
+    };
+    let by = point(px(-30.), px(12.));
+    scroll(by, cx);
+    assert_eq!(bounds("colour-picker", cx).origin, picker.origin + by);
+    let to_the_edge = step(window, cx, |window, cx| free_area(window, cx).right() - on_screen(cx).right());
+    scroll(point(px(to_the_edge), px(0.)), cx);
+    let entity = cx.update(|cx| on_screen(cx));
+    assert!((bounds("colour-picker", cx).right().as_f32() - (entity.left() - 14.)).abs() < 0.01);
 }

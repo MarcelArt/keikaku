@@ -12,6 +12,7 @@ mod buttons;
 mod camera;
 mod canvas;
 mod code_editor;
+mod colour_picker;
 mod look;
 mod notification;
 mod open_file;
@@ -85,6 +86,9 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
         KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
         KeyBinding::new(keys!("1"), canvas::ShowAll, on_canvas),
+        // Everywhere, because a click on an entity gives the focus to its code. Whatever else is open
+        // comes first.
+        KeyBinding::new("escape", canvas::ClosePicker, None),
         // Not with `keys!`, because Cmd+Space belongs to macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
     ]);
@@ -283,7 +287,13 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &tabs::SaveAs, window, cx| shell.save_front_as(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| shell.close_front(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| shell.step(1, window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)));
+            .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)))
+            .on_action(cx.listener(|shell, _: &canvas::ClosePicker, window, cx| {
+                let canvas = shell.front().map(|tab| tab.canvas.clone());
+                if !canvas.is_some_and(|canvas| canvas.update(cx, |canvas, cx| canvas.cancel_picker(window, cx))) {
+                    cx.propagate();
+                }
+            }));
         // The files go up to the menus.
         let top = div()
             .absolute()

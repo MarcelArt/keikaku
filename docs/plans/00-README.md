@@ -29,7 +29,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 11 | To do | [Session and outside changes](11-session-and-outside-changes.md) | Recent files, last session's tabs, opening from the command line, reload when a file changes | 10 |
 | 12 | To do | [Arranging by hand](12-arranging.md) | Drag entities and whole diagrams, undo it, reset it, find it again after saving | 10 |
 | 13 | To do | [Diagram list](13-diagram-list.md) | Add, rename, delete and jump to diagrams | 12 |
-| 14 | To do | [Entity colours](14-entity-colours.md) | Pick a colour on the canvas and see it written into the code | 10 |
+| 14 | ✅ Done | [Entity colours](14-entity-colours.md) | Pick a colour on the canvas and see it written into the code | 10 |
 | 15 | ✅ Done | [Autocomplete](15-autocomplete.md) | Suggestions for names, colours and types while typing | 09 |
 | 16 | To do | [Built-in themes](16-built-in-themes.md) | The theme menu offers the themes from the agreed list | 03, 11 |
 | 17 | To do | [Custom themes](17-custom-themes.md) | Duplicate a theme, edit its file and watch the app change | 16 |
