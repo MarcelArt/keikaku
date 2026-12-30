@@ -1,0 +1,13 @@
+/* The sheet itself */
+html,body{height:auto;overflow:visible}body{background:#8b8b8b;padding:20px;width:1500px;display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.scope{background:var(--background);color:var(--text);padding:26px 28px 34px;border-radius:6px}.scope h2{font:700 15px/1.2 'Hanken Grotesk';margin:34px 0 14px}.scope h2:first-child{margin-top:0}.scope p.n{color:var(--muted);line-height:1.4;margin:0 0 14px;max-width:62ch}
+.row{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}.en{position:relative}.scope .fl{position:relative;left:auto;right:auto;top:auto;bottom:auto}
+/* Colour modes */
+.bold{border-color:var(--c)}.bold header{border-radius:7.5px 7.5px 0 0;background:var(--c);color:var(--on)!important}.outline{background:var(--panel);border:1.5px solid var(--c)}
+#sheet .mi,.scope .mi{width:100%;gap:8px;text-align:left}
+/* Dock, tabs, menus and the like */
+.bar{display:inline-flex;align-items:center;height:40px;padding:4px;gap:2px}.li input{width:92px;height:30px;font:inherit}.li.edit{background:var(--soft);outline:2px solid var(--text);outline-offset:-1px;color:var(--text)}.why{padding:8px 11px;color:var(--text);font-size:13px}
+.list{width:250px;padding:5px;font:14px 'Geist Mono'}.list div{display:flex;justify-content:space-between;height:26px;align-items:center;padding:0 9px;border-radius:7px}.list div.on{background:var(--soft)}.list em{font:13px 'Hanken Grotesk';color:var(--muted)}
+.toast{width:330px;padding:12px 14px;display:flex;gap:10px;line-height:1.35}.toast b{font-weight:600;display:block}.toast span{color:var(--muted)}.toast button{margin-left:auto;align-self:center;font-weight:600}.toast .ic{margin-top:2px}
+.tip{padding:8px 11px;font-size:13.5px;display:inline-block}.empty{height:150px;border:1px dashed var(--border);border-radius:11px;display:grid;place-items:center;align-content:center;gap:12px;width:100%;color:var(--muted)}.fr2{position:relative;height:86px;width:420px;border:2px solid var(--text);border-radius:18px;margin-top:44px}.fr2 .nm{left:0;top:0;position:absolute}.fr2 .act{position:absolute;right:4px;top:-32px;height:26px;padding:0 9px;border-radius:7px;font-weight:500;display:flex;align-items:center;gap:6px;background:var(--soft)}
+svg.nt{overflow:visible;display:block}.nt rect{fill:var(--panel);stroke:var(--border)}.nt path{fill:none;stroke:var(--c,var(--line));stroke-width:1.5}.nt text{font:12.5px 'Geist Mono';fill:var(--c,var(--text))}.nt .k{font:14px 'Hanken Grotesk';fill:var(--muted)}

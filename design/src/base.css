@@ -1,0 +1,14 @@
+/* Structure only. Looks are in each design's own file. */
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{background:var(--background);color:var(--text)}
+button,input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}button{cursor:default}[hidden]{display:none!important}h5,h6,p{margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ic{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+#tabs,#tools,#status,#zoom,.tab,.tool,.mi,#status button{display:flex;align-items:center}.tab{white-space:nowrap;position:relative}
+#code{position:relative;overflow:hidden}#hl,#ta{font:inherit;line-height:20px;white-space:pre;tab-size:4}#hl{position:absolute;left:0;right:0;top:0;will-change:transform;pointer-events:none}.ln{display:flex;height:20px}.ln i{font-style:normal;flex:none;width:var(--gut);padding-right:14px;text-align:right;color:var(--muted)}.ln code{font:inherit}
+#ta{position:absolute;inset:0;width:100%;height:100%;padding:0 0 0 var(--gut);border:0;margin:0;resize:none;outline:0;background:none;color:transparent;caret-color:var(--text);overflow:auto;scrollbar-width:none}#ta::selection{background:color-mix(in srgb,var(--accent) 28%,transparent)}
+.t-err{text-decoration:underline wavy var(--red) 1.3px;text-underline-offset:4px}
+#cv{position:absolute;overflow:hidden;touch-action:none;user-select:none}#world{position:absolute;left:0;top:0;transform-origin:0 0}.dg,.fr,.nm,.en,.rels{position:absolute}.rels{left:0;top:0;overflow:visible;pointer-events:none}.rel path{fill:none;stroke:var(--c,var(--line));stroke-width:var(--lw)}
+.nm{white-space:nowrap;transform:translateY(-100%)}.en header{display:flex;align-items:center;gap:6px;white-space:nowrap}.en strong{font-weight:inherit}.at{display:flex;align-items:center;white-space:nowrap}.at b{font-weight:inherit;flex:none}.at em{font-style:normal;margin-left:auto}
+#pick,#menu{position:absolute;z-index:5}.dots{display:grid}.dots .c{display:grid;place-items:center;background:var(--c);color:var(--panel)}.hex{display:flex;align-items:center;justify-content:space-between}.hex label{display:flex;align-items:center;gap:8px}.hex input{width:78px}
+#menu .mi{width:100%;gap:8px;text-align:left}.mi .sw{margin-left:auto;display:flex}.sw u{width:12px;height:12px}.scroll{max-height:322px;overflow:auto;scrollbar-width:thin}hr{border:0;border-top:1px solid var(--border)}
+#dialog{position:absolute;inset:0;z-index:9;display:grid;place-items:center}.dlg .row{display:flex;gap:8px}.dlg .row span{flex:1}

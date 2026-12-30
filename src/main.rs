@@ -1,0 +1,24 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod ui;
+
+use gpui_kit::{AppContext as _, TaskExt as _, TitlebarOptions, WindowOptions, px, size};
+
+/// The app's identity on every platform. The Linux desktop file and the macOS bundle use it too.
+pub const APP_ID: &str = "art.bangmarcel.keikaku";
+
+fn main() {
+    // `AllAssets` holds every Lucide icon, because diagrams can name any of them.
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
+        gpui_kit::init(cx);
+        ui::init(cx);
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions { title: Some("Keikaku".into()), ..Default::default() }),
+            window_min_size: Some(size(px(800.), px(500.))),
+            app_id: Some(APP_ID.into()),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ui::Shell::new(window, cx)))
+            .detach_and_log_err(cx);
+    });
+}

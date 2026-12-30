@@ -1,0 +1,42 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project state
+
+Keikaku: a local, native desktop app (Rust, edition 2024) for drawing diagrams by writing code, in the manner of Eraser. Entity relationship diagrams come first. It is being built step by step from `docs/plans/`.
+
+- `docs/plans/00-README.md` is the plan: the steps, the rules for every step and the decisions that are settled. Implement one step at a time, and mark it as done in the table and in its own file when it is.
+- `CONTEXT.md` is the glossary. Use its terms, and avoid the ones under _Avoid_, in code, UI text, tests and commit messages.
+- `design/spec.md` gives every size and colour of the interface. `design/keikaku.html` is the approved window as a working mock-up, and `design/states.html` shows the states it lacks. `python3 design/src/build.py` rebuilds both. The files in `design/design-demos/` are the directions that were shown; only the second was chosen.
+- `docs/adr/` records decisions that would surprise a reader.
+
+## Commands
+
+- `cargo run` builds and opens the app.
+- `cargo test`, or `cargo test <name>` for one test. Test builds turn on gpui-kit's `test-support` feature, so the first one recompiles the GPUI stack.
+- `cargo clippy --all-targets` must add no warnings. CI treats them as errors.
+- To look at the running app on this machine (KDE on Wayland): `spectacle -b -a -n -o out.png` captures the active window. Clicks cannot be automated there, so cover interactions with UI tests.
+
+CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, Windows and macOS. Only Linux is tested by hand.
+
+## Architecture
+
+The core is pure and the interface is thin. The planned modules `colour`, `erd`, `kei`, `layout`, `route`, `scene` and `export` know nothing about windows and are tested with plain `#[test]`. Only `src/ui/` holds state and handles input. The plan's "Shared decisions" show how they fit together.
+
+- `src/main.rs` opens the window. `APP_ID` is the app's identity on every platform; keep the desktop file and the macOS bundle equal to it.
+- `src/ui/mod.rs` has `Shell`, the view that fills the window. The canvas fills the window, and everything else is a panel that floats on it. Make every such panel with `floating`, which gives it the common look and keeps the mouse from reaching the canvas below.
+- Shortcuts are bound in `ui::init` with the `keys!` macro, which gives Cmd on macOS and Ctrl elsewhere.
+- `src/ui/tests.rs` drives the real window on a headless screen. `open` opens it.
+
+## gpui-kit
+
+`gpui-kit` 1.2.0 is the only GPUI dependency and re-exports the whole stack. It changes quickly, so read the vendored source in `~/.cargo/registry/src/*/` instead of relying on memory: `gpui-kit-1.2.0` (with `TESTING.md`), `gpui-component-1.2.0`, `gpui-base-1.2.0`, and `gpui-0.3.0` for the engine. The `gpui-pre-*` and `gpui-fast-*` folders there belong to other versions.
+
+- Import everything through `gpui_kit`. Never add a `gpui*` crate to `Cargo.toml`.
+- `gpui_kit::open_window` returns a `Task`. Older examples treat it as a `Result`.
+- `KeyBinding::new("secondary-s", ..)` panics. Use `keys!`.
+- `gpui_kit::Entity<T>` is a handle to app state. An **Entity** in the glossary's sense is `erd::Entity`; never import that one by name.
+- `use gpui_kit::*` replaces Rust's `#[test]` with GPUI's. In test modules, import names one by one, and use `#[gpui_kit::test]` only for tests that need a window.
+- A test finds an element by its id only if its chain ends with `.id("x").test_support()`. After each interaction, find it again.
+- Never write a colour as a number in `src/ui/`. Take it from the theme.
