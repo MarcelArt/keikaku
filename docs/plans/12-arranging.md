@@ -1,8 +1,22 @@
 # 12 · Arranging by hand
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [10](10-tabs-and-saving.md) · Used by: [13](13-diagram-list.md)
+
+## Result
+
+Entities and diagrams are dragged, undone, reset and saved as described below. "Reset layout" was compared by eye with `design/states.html` in both variants, in a virtual desktop on Linux. The mouse does not work there, so dragging and the frame's menu are covered by UI tests only. Dragging in the large sample by hand, on the owner's desktop, is still to do.
+
+- `Drag` holds the entity's name instead of its index, because the drawing may change before the button is released.
+- `adopt` alone loses renames. Typing `users > teams` leaves the position of `team` behind, and from then on two names are gone whenever another entity is renamed. So each change of the code is first compared with the code just before it (`layout::renamed`), and `adopt` follows for a name that was deleted earlier.
+- A new name also changes the history, so that an older move of that entity can still be undone. Undoing leaves entities alone that are newer than the change.
+- `layout::arrange` rounds to whole units. Otherwise the first drag would store fractions for all the entities that did not move. Entities that are placed while typing in a frozen diagram are rounded too.
+- Entities that a file has no position for are placed when it opens, and stay there. Diagrams of unsupported kinds keep all their positions when saving, because nobody knows which names their code contains.
+- What is dragged also stays under the pointer while the camera moves. Undo and redo wait until a drag has ended and the frame's menu is closed.
+- "Reset layout" keeps its size at every zoom. If the frame is too narrow for the name and the button, the button reaches beyond the right corner. The frame's menu has this one row, so it opens only for a diagram that was arranged by hand. It does not open on an entity.
+- A click on the empty canvas may also move by up to 4 pixels, so panning starts after that.
+- In a debug build, one step of a drag takes 21 ms in a diagram with 100 entities. This was not measured in a release build.
 
 ## Goal
 

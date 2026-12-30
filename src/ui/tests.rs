@@ -260,6 +260,12 @@ fn assert_close(a: Point<f32>, b: Point<f32>) {
     assert!((a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01, "{a:?} is not {b:?}");
 }
 
+/// Like `assert_close`, but for an element, which starts at the closest whole pixel.
+fn assert_on_pixel(element: Point<Pixels>, at: Point<f32>) {
+    let off = element.map(Pixels::as_f32) - at;
+    assert!(off.x.abs() <= 0.5 && off.y.abs() <= 0.5, "{element:?} is not {at:?}");
+}
+
 /// Every frame and every name has to be inside the free area.
 fn assert_all_in_view(file: &OpenFile, window: &Window, cx: &App) {
     let free = free_area(window, cx);
@@ -434,7 +440,7 @@ async fn space_and_the_middle_button_pan_everywhere(cx: &mut TestAppContext) {
         assert_close(by, point(-20., -10.));
         assert_eq!(selected, first);
 
-        // Nothing moves by hand yet, so without Space this only selects.
+        // Without Space, this moves the entity instead of the camera.
         window.key_up("space", cx);
         let (by, selected) = drag(MouseButton::Left, window, cx);
         assert_eq!(by, point(0., 0.));
@@ -1741,6 +1747,629 @@ async fn closed_files_are_let_go(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
     cx.run_until_parked();
     cx.update(|_| assert!(file.upgrade().is_none()));
+}
+
+/// Three entities that fit on screen at 100%.
+const TEAMS: &str = "users {\n  id uuid pk\n}\nteams {\n  id uuid pk\n}\nmembers {\n  id uuid pk\n}\n\
+    members > users\nmembers > teams\n";
+
+/// Shows an entity in the middle of the free area.
+fn look_at(shell: &Entity<Shell>, (diagram, entity): (usize, usize), zoom: f32, window: &Window, cx: &mut App) {
+    let middle = free_area(window, cx).center();
+    let file = files(shell, cx)[0].clone();
+    file.update(cx, |file, cx| {
+        let diagram = &file.diagrams[diagram];
+        let at = diagram.placement + diagram.scene.entities[entity].center();
+        file.camera = Camera { pan: middle - at * zoom, zoom };
+        cx.notify();
+    });
+}
+
+/// Opens a single diagram with the camera at 100%.
+async fn open_teams(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
+    let (window, shell) = open_file(with_code(TEAMS), Settings::default(), cx).await;
+    cx.update_window(window, |_, window, cx| look_at(&shell, (0, 2), 1., window, cx)).unwrap();
+    (window, shell)
+}
+
+/// Drags an entity by some pixels, and waits for what follows.
+fn drag_entity(
+    (diagram, entity): (usize, usize),
+    by: (f32, f32),
+    window: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        let start = entity_at(file(shell, cx), diagram, entity);
+        window.drag(start, start + point(px(by.0), px(by.1)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Where the entities of a diagram are on the canvas, by name.
+fn positions(shell: &Entity<Shell>, diagram: usize, cx: &mut TestAppContext) -> kei::Positions {
+    cx.update(|cx| {
+        let names = drawn(shell, diagram, cx);
+        names.into_iter().zip(file(shell, cx).diagrams[diagram].positions.iter().copied()).collect()
+    })
+}
+
+/// The placement of a diagram, and whether its layout is manual.
+fn placed(shell: &Entity<Shell>, diagram: usize, cx: &mut TestAppContext) -> (Point<f32>, bool) {
+    cx.update(|cx| {
+        let diagram = &file(shell, cx).diagrams[diagram];
+        (diagram.placement, diagram.manual.is_some())
+    })
+}
+
+/// `positions` after one entity has moved.
+fn moved(positions: &kei::Positions, entity: &str, by: (f32, f32)) -> kei::Positions {
+    let mut positions = positions.clone();
+    *positions.get_mut(entity).unwrap() += point(by.0, by.1);
+    positions
+}
+
+#[gpui_kit::test]
+async fn drag_freezes(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let (before, code) = (positions(&shell, 0, cx), cx.update(|cx| file(&shell, cx).diagrams[0].code(cx)));
+    drag_entity((0, 2), (100., 50.), window, &shell, cx);
+    let after = moved(&before, "members", (100., 50.));
+    assert_eq!((positions(&shell, 0, cx), placed(&shell, 0, cx)), (after.clone(), (point(0., 0.), true)));
+    cx.update(|cx| {
+        assert_eq!(file(&shell, cx).diagrams[0].code(cx), code, "dragging never changes the code");
+        assert_eq!(file(&shell, cx).selected_entity, None, "a drag is not a click");
+    });
+
+    // An automatic layout would make room for the new ones among the others.
+    edit("plans {\n  id uuid pk\n}\nusers > plans\nprices {}\n", &shell, window, cx);
+    let grown = positions(&shell, 0, cx);
+    assert_eq!(grown.len(), 5);
+    assert!(after.iter().all(|(name, at)| grown[name] == *at), "{grown:?}");
+    cx.update(|cx| {
+        let entities = &file(&shell, cx).diagrams[0].scene.entities;
+        for (i, a) in entities.iter().enumerate() {
+            assert!(entities[..i].iter().all(|b| !a.intersects(b)), "{entities:?}");
+        }
+    });
+    // They stay where they landed too.
+    edit("more {}\nprices > more\n", &shell, window, cx);
+    let more = positions(&shell, 0, cx);
+    assert!(more.len() == 6 && grown.iter().all(|(name, at)| more[name] == *at), "{more:?}");
+}
+
+#[gpui_kit::test]
+async fn drag_at_half_zoom(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    for (zoom, by) in [(0.5, (200., -60.)), (2., (50., -15.)), (0.1, (1000., -300.))] {
+        cx.update_window(window, |_, window, cx| look_at(&shell, (0, 2), zoom, window, cx)).unwrap();
+        let before = positions(&shell, 0, cx);
+        drag_entity((0, 2), (100., -30.), window, &shell, cx);
+        assert_eq!(positions(&shell, 0, cx), moved(&before, "members", by), "at {zoom}");
+    }
+}
+
+#[gpui_kit::test]
+async fn what_is_dragged_stays_under_the_pointer(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        look_at(&shell, (0, 2), 0.7, window, cx);
+        let start = entity_at(file(&shell, cx), 0, 2);
+        window.pointer_down(start, MouseButton::Left, cx);
+        // Over a panel, and beyond the window.
+        let ends = [point(px(103.), px(300.)), point(px(601.), px(-55.)), start + point(px(31.), px(17.))];
+        for pointer in ends {
+            window.pointer_move(pointer, Some(MouseButton::Left), cx);
+            assert_close(entity_at(file(&shell, cx), 0, 2).map(Pixels::as_f32), pointer.map(Pixels::as_f32));
+        }
+        // While the camera moves, too.
+        window.dispatch_event(
+            ScrollEvent { position: ends[2], delta: ScrollDelta::Lines(point(1., 3.)), ..Default::default() }
+                .to_platform_input(),
+            cx,
+        );
+        for keys in [keys!("="), keys!("="), keys!("0")] {
+            window.press(keys, cx);
+            let at = entity_at(file(&shell, cx), 0, 2).map(Pixels::as_f32);
+            assert!((at - ends[2].map(Pixels::as_f32)).x.abs() < 0.1, "{at:?} is not {:?}", ends[2]);
+        }
+        window.pointer_up(ends[2], MouseButton::Left, cx);
+        let at = file(&shell, cx).diagrams[0].positions[2];
+        assert_eq!(at, at.map(f32::round), "the file stays readable");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn rename_keeps_place(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    drag_entity((0, 1), (30., 40.), window, &shell, cx);
+    // These two leave positions of names behind that are no longer in the code.
+    edit("users > team", &shell, window, cx);
+    edit("s\nusers > member", &shell, window, cx);
+    edit("s\n", &shell, window, cx);
+    let before = positions(&shell, 0, cx);
+    assert_eq!(before.len(), 3);
+
+    let place = |shell: &Entity<Shell>, cx: &mut TestAppContext| {
+        let after = positions(shell, 0, cx);
+        assert_eq!((after["users"], after["members"]), (before["users"], before["members"]));
+        let mut others = after.into_iter().filter(|(name, _)| name != "users" && name != "members");
+        (others.next(), others.next())
+    };
+    // The name also stands in relationships, so each letter would add an entity. Only a declaration is left.
+    let code = TEAMS.replace("members > teams\n", "");
+    cx.update_window(window, |_, window, cx| {
+        editor(&shell, 0, cx).update(cx, |state, cx| state.replace_all(code.clone(), window, cx));
+        code_editor::jump(&editor(&shell, 0, cx), code.find("teams").unwrap() + "teams".len(), window, cx);
+    })
+    .unwrap();
+    // On the way, it is called like one of those that were left behind.
+    for (key, name) in [("backspace", "team"), ("backspace", "tea"), ("backspace", "te")] {
+        press(key, window, cx);
+        assert_eq!(place(&shell, cx), (Some((name.into(), before["teams"])), None));
+    }
+    for (letter, name) in [("a", "tea"), ("m", "team"), ("_", "team_"), ("2", "team_2")] {
+        cx.update_window(window, |_, window, cx| window.input(letter, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(place(&shell, cx), (Some((name.into(), before["teams"])), None));
+    }
+
+    // A move that is older than the name can still be undone.
+    cx.update(|cx| files(&shell, cx)[0].update(cx, |file, cx| file.undo(cx)));
+    cx.run_until_parked();
+    assert_eq!(placed(&shell, 0, cx), (point(0., 0.), false));
+    cx.update(|cx| files(&shell, cx)[0].update(cx, |file, cx| file.redo(cx)));
+    assert_eq!(place(&shell, cx), (Some(("team_2".into(), before["teams"])), None));
+}
+
+#[gpui_kit::test]
+async fn names_that_return_find_their_place(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    drag_entity((0, 0), (-70., 90.), window, &shell, cx);
+    let before = positions(&shell, 0, cx);
+    let replace = |code: &str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            editor(&shell, 0, cx).update(cx, |state, cx| state.replace_all(code.to_string(), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        positions(&shell, 0, cx)
+    };
+    // Not even all of them at once.
+    assert_eq!(replace("", cx).len(), 0);
+    assert_eq!(replace(TEAMS, cx), before);
+    // Those that are gone are not saved.
+    replace("users {}\n", cx);
+    cx.update(|cx| {
+        let saved = kei::read(&file(&shell, cx).text(cx)).unwrap();
+        let manual = saved.diagrams[0].manual.clone().unwrap();
+        assert_eq!(manual.into_iter().collect::<Vec<_>>(), [("users".to_string(), before["users"])]);
+    });
+}
+
+#[gpui_kit::test]
+async fn drag_a_diagram(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    for (grab, by) in [("name", (60., -25.)), ("frame", (-31., 12.))] {
+        let before = [0, 1].map(|diagram| (positions(&shell, diagram, cx), placed(&shell, diagram, cx)));
+        let zoom = cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let file = file(&shell, cx);
+            let diagram = &file.diagrams[1];
+            let at = match grab {
+                "name" => file.name_area(diagram).center(),
+                _ => diagram.frame().origin + point(6., 60.),
+            };
+            let (start, zoom) = (file.camera.to_screen(at).map(px), file.camera.zoom);
+            window.drag(start, start + point(px(by.0), px(by.1)), cx);
+            zoom
+        });
+        let by = point(by.0, by.1) / zoom.unwrap();
+        cx.run_until_parked();
+        let after = [0, 1].map(|diagram| (positions(&shell, diagram, cx), placed(&shell, diagram, cx)));
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].0, before[1].0);
+        let (placement, manual) = after[1].1;
+        assert_eq!((placement, manual), ((before[1].1.0 + by).map(f32::round), false), "{grab}");
+        cx.update(|cx| assert_eq!(file(&shell, cx).selected, Some(file(&shell, cx).diagrams[1].id)));
+    }
+}
+
+#[gpui_kit::test]
+async fn undo_and_redo(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let state =
+        |cx: &mut TestAppContext| [0, 1].map(|diagram| (positions(&shell, diagram, cx), placed(&shell, diagram, cx)));
+    let mut states = vec![state(cx)];
+    drag_entity((0, 1), (40., 10.), window, &shell, cx);
+    states.push(state(cx));
+    cx.update_window(window, |_, window, cx| {
+        let file = file(&shell, cx);
+        let start = file.camera.to_screen(file.name_area(&file.diagrams[1]).center()).map(px);
+        window.drag(start, start + point(px(20.), px(30.)), cx);
+    })
+    .unwrap();
+    states.push(state(cx));
+    assert!(states[0] != states[1] && states[1] != states[2]);
+    assert_eq!(tabs(&shell, cx), ["[test*]"]);
+
+    // More often than there are changes, which does nothing.
+    for (keys, expected) in [
+        (keys!("z"), 1),
+        (keys!("z"), 0),
+        (keys!("z"), 0),
+        (keys!("shift-z"), 1),
+        (keys!("shift-z"), 2),
+        (keys!("shift-z"), 2),
+        (keys!("z"), 1),
+    ] {
+        press(keys, window, cx);
+        assert!(state(cx) == states[expected], "{keys}: {expected}");
+    }
+    if !cfg!(target_os = "macos") {
+        press("ctrl-y", window, cx);
+        assert!(state(cx) == states[2]);
+        press("ctrl-z", window, cx);
+    }
+    press(keys!("z"), window, cx);
+    assert_eq!(tabs(&shell, cx), ["[test]"], "nothing is left to save");
+
+    // Something new takes the place of what was undone.
+    drag_entity((1, 0), (10., 10.), window, &shell, cx);
+    let new = state(cx);
+    press(keys!("shift-z"), window, cx);
+    assert!(state(cx) == new);
+}
+
+#[gpui_kit::test]
+async fn undoing_a_move_leaves_newer_entities_alone(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    drag_entity((0, 1), (30., 40.), window, &shell, cx);
+    drag_entity((0, 2), (300., 40.), window, &shell, cx);
+    edit("plans {}\nmembers > plans\n", &shell, window, cx);
+    let before = positions(&shell, 0, cx);
+    cx.update(|cx| files(&shell, cx)[0].update(cx, |file, cx| file.undo(cx)));
+    assert_eq!(positions(&shell, 0, cx), moved(&before, "members", (-300., -40.)));
+}
+
+#[gpui_kit::test]
+async fn undo_follows_focus(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    // The editor has the focus before the drag, which takes it. Close the colour picker first,
+    // because it opens beside `users` and covers `members`.
+    cx.update_window(window, |_, window, cx| click(entity_at(file(&shell, cx), 0, 0), window, cx)).unwrap();
+    press("escape", window, cx);
+    let before = positions(&shell, 0, cx);
+    drag_entity((0, 2), (30., 40.), window, &shell, cx);
+    let dragged = positions(&shell, 0, cx);
+    press(keys!("z"), window, cx);
+    assert_eq!(positions(&shell, 0, cx), before);
+    press(keys!("shift-z"), window, cx);
+    assert_eq!(positions(&shell, 0, cx), dragged);
+
+    edit("plans {}\n", &shell, window, cx);
+    assert_eq!(positions(&shell, 0, cx).len(), 4);
+    (0..8).for_each(|_| press(keys!("z"), window, cx));
+    assert_eq!((positions(&shell, 0, cx), placed(&shell, 0, cx).1), (dragged, true));
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[0].code(cx), TEAMS));
+}
+
+#[gpui_kit::test]
+async fn reset(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("reset-layout").map(|button| button.bounds())
+        })
+        .unwrap()
+    };
+    let automatic = positions(&shell, 0, cx);
+    assert_eq!(shown(cx), None);
+    // Moving the whole diagram does not count.
+    cx.update_window(window, |_, window, cx| {
+        let file = file(&shell, cx);
+        let start = file.camera.to_screen(file.name_area(&file.diagrams[0]).center()).map(px);
+        window.drag(start, start + point(px(20.), px(-30.)), cx);
+    })
+    .unwrap();
+    assert_eq!(shown(cx), None);
+    drag_entity((0, 2), (30., 140.), window, &shell, cx);
+    let manual = positions(&shell, 0, cx);
+    assert!(shown(cx).is_some());
+
+    let button = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.click("reset-layout", cx)).unwrap();
+        cx.run_until_parked();
+    };
+    let keyboard = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.press("tab", cx);
+            assert_eq!(window.find("reset-layout").focused(), Some(true));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let menu = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let file = file(&shell, cx);
+            let at = file.camera.to_screen(file.diagrams[0].frame().origin + point(8., 30.)).map(px);
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+            window.render_frame(cx);
+            assert_on_pixel(window.find("frame-rows").bounds().origin, at.map(Pixels::as_f32));
+            assert_eq!(window.find("Reset layout").bounds().size.height, px(29.));
+            window.click("Reset layout", cx);
+            assert!(window.try_find("frame-rows").is_none(), "choosing closes the menu");
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    for reset in [&button as &dyn Fn(&mut TestAppContext), &keyboard, &menu] {
+        reset(cx);
+        assert_eq!((positions(&shell, 0, cx), placed(&shell, 0, cx)), (automatic.clone(), (point(20., -30.), false)));
+        assert_eq!(shown(cx), None);
+        // The canvas has the focus again, whatever had it before.
+        press(keys!("z"), window, cx);
+        assert_eq!((positions(&shell, 0, cx), placed(&shell, 0, cx)), (manual.clone(), (point(20., -30.), true)));
+    }
+}
+
+#[gpui_kit::test]
+async fn a_reset_survives_typing(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let automatic = positions(&shell, 0, cx);
+    drag_entity((0, 2), (30., 140.), window, &shell, cx);
+    // The new layout is not there yet when the code changes, although no entity does.
+    cx.update_window(window, |_, window, cx| {
+        window.click("reset-layout", cx);
+        type_at_end("// done", &shell, 0, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(positions(&shell, 0, cx), automatic);
+}
+
+#[gpui_kit::test]
+async fn the_reset_button_matches_the_spec(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    drag_entity((0, 2), (30., 10.), window, &shell, cx);
+    cx.update_window(window, |_, window, cx| {
+        for zoom in [1., 0.6] {
+            look_at(&shell, (0, 2), zoom, window, cx);
+            window.render_frame(cx);
+            let file = file(&shell, cx);
+            let corner = file.camera.to_screen(file.diagrams[0].frame().top_right());
+            let button = window.find("reset-layout");
+            assert_eq!((button.label(), button.bounds().size.height), (Some("Reset layout"), px(26.)));
+            assert_on_pixel(button.bounds().bottom_right(), corner - point(6., 4.));
+        }
+        let (bounds, soft) = (window.find("reset-layout").bounds(), cx.theme().secondary);
+        let quads = window.painted_quads().into_iter().filter(|quad| quad.background == soft.into());
+        let mut quads = quads.map(|quad| quad.bounds.map(|length| length.as_f32() / window.scale_factor()));
+        assert!(quads.any(|quad| (quad.center() - bounds.center().map(Pixels::as_f32)).x.abs() < 1.));
+
+        // A narrow frame leaves the name free.
+        look_at(&shell, (0, 2), 0.2, window, cx);
+        window.render_frame(cx);
+        let file = file(&shell, cx);
+        let name = file.camera.to_screen(file.name_area(&file.diagrams[0]).top_right());
+        assert!((window.find("reset-layout").bounds().left().as_f32() - name.x - 8.).abs() <= 0.5);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn only_frames_arranged_by_hand_have_a_menu(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    drag_entity((1, 0), (10., 10.), window, &shell, cx);
+    let state = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            (window.try_find("frame-rows").is_some(), file(&shell, cx).selected.unwrap().0)
+        })
+        .unwrap()
+    };
+    let right_click = |at: Point<Pixels>, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+        })
+        .unwrap();
+        state(cx)
+    };
+    let [first, second] = [0, 1].map(|diagram: usize| {
+        cx.update(|cx| {
+            let file = file(&shell, cx);
+            file.camera.to_screen(file.diagrams[diagram].frame().origin + point(8., 40.)).map(px)
+        })
+    });
+    assert_eq!(right_click(first, cx), (false, 0));
+    assert_eq!(right_click(second, cx), (true, 1));
+    // Undoing waits until the menu is closed.
+    press(keys!("z"), window, cx);
+    assert!(placed(&shell, 1, cx).1);
+    press("escape", window, cx);
+    assert_eq!(state(cx), (false, 1));
+    press(keys!("z"), window, cx);
+    assert!(!placed(&shell, 1, cx).1, "the canvas has the focus again");
+    press(keys!("shift-z"), window, cx);
+
+    let entity = cx.update(|cx| entity_at(file(&shell, cx), 1, 1));
+    assert_eq!(right_click(entity, cx), (false, 1));
+    let empty = cx.update_window(window, |_, window, cx| empty(window, cx)).unwrap();
+    assert_eq!(right_click(empty, cx), (false, 1));
+
+    // Pressing elsewhere closes it, and does what it would do without the menu.
+    assert_eq!(right_click(second, cx), (true, 1));
+    cx.update_window(window, |_, window, cx| click(first, window, cx)).unwrap();
+    assert_eq!(state(cx), (false, 0));
+}
+
+#[gpui_kit::test]
+async fn escape_cancels(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let text = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).text(cx));
+    let (before, places) = (text(cx), [0, 1].map(|diagram| positions(&shell, diagram, cx)));
+    for entity in [Some(1), None] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let file = file(&shell, cx);
+            let name = file.camera.to_screen(file.name_area(&file.diagrams[0]).center()).map(px);
+            let start = entity.map_or(name, |entity| entity_at(file, 0, entity));
+            let by = |x: f32| start + point(px(x), px(0.));
+            window.pointer_down(start, MouseButton::Left, cx);
+            window.pointer_move(by(50.), Some(MouseButton::Left), cx);
+            window.press("escape", cx);
+            // The button is still down, but nothing follows it any more.
+            window.pointer_move(by(80.), Some(MouseButton::Left), cx);
+            window.pointer_up(by(80.), MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(text(cx), before);
+        assert_eq!([0, 1].map(|diagram| positions(&shell, diagram, cx)), places);
+        cx.update(|cx| assert_eq!(file(&shell, cx).selected_entity, None));
+    }
+    // There is nothing to undo.
+    press(keys!("z"), window, cx);
+    assert_eq!(text(cx), before);
+
+    // In a manual layout, only the last drag is cancelled.
+    drag_entity((0, 1), (20., 20.), window, &shell, cx);
+    let (before, places) = (text(cx), positions(&shell, 0, cx));
+    cx.update_window(window, |_, window, cx| {
+        let start = entity_at(file(&shell, cx), 0, 0);
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(start + point(px(9.), px(9.)), Some(MouseButton::Left), cx);
+        assert_ne!(file(&shell, cx).text(cx), before);
+        window.press("escape", cx);
+        assert_eq!(file(&shell, cx).text(cx), before);
+        window.pointer_up(start, MouseButton::Left, cx);
+    })
+    .unwrap();
+    assert_eq!(positions(&shell, 0, cx), places);
+}
+
+#[gpui_kit::test]
+async fn a_shaky_press_is_a_click(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let before = cx.update(|cx| file(&shell, cx).text(cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let start = entity_at(file(&shell, cx), 0, 1);
+        window.drag(start, start + point(px(2.), px(0.)), cx);
+        assert_eq!(file(&shell, cx).selected_entity.as_deref(), Some("teams"));
+        // The same goes for the empty canvas, where a click selects no entity.
+        let (camera, start) = (file(&shell, cx).camera, empty(window, cx));
+        window.drag(start, start - point(px(2.), px(0.)), cx);
+        assert_eq!((file(&shell, cx).camera, file(&shell, cx).selected_entity.as_deref()), (camera, None));
+        window.drag(entity_at(file(&shell, cx), 0, 1), entity_at(file(&shell, cx), 0, 1), cx);
+        window.drag(start, start - point(px(20.), px(0.)), cx);
+        assert_ne!(file(&shell, cx).camera, camera);
+        assert_eq!(file(&shell, cx).selected_entity.as_deref(), Some("teams"), "panning is not a click");
+        assert_eq!(file(&shell, cx).text(cx), before);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_drag_ends_without_its_release(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let before = positions(&shell, 0, cx);
+    cx.update_window(window, |_, window, cx| {
+        let start = entity_at(file(&shell, cx), 0, 2);
+        let by = |x: f32| start + point(px(x), px(0.));
+        // Released outside of the window.
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(by(50.), Some(MouseButton::Left), cx);
+        window.pointer_move(by(90.), None, cx);
+        // Another button pans from where the entity is.
+        window.pointer_down(by(50.), MouseButton::Left, cx);
+        window.pointer_move(by(70.), Some(MouseButton::Left), cx);
+        window.pointer_down(by(70.), MouseButton::Middle, cx);
+        window.pointer_move(by(75.), Some(MouseButton::Middle), cx);
+        window.pointer_up(by(75.), MouseButton::Middle, cx);
+    })
+    .unwrap();
+    assert_eq!(positions(&shell, 0, cx), moved(&before, "members", (70., 0.)));
+    press(keys!("z"), window, cx);
+    assert_eq!(positions(&shell, 0, cx), moved(&before, "members", (50., 0.)));
+}
+
+#[gpui_kit::test]
+async fn a_drag_does_not_wait_for_a_layout(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let before = positions(&shell, 0, cx);
+    cx.update_window(window, |_, window, cx| type_at_end("plans {}\n", &shell, 0, window, cx)).unwrap();
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!((drawn(&shell, 0, cx).len(), file(&shell, cx).diagrams[0].erd.entities.len()), (3, 4));
+        let start = entity_at(file(&shell, cx), 0, 2);
+        window.drag(start, start + point(px(25.), px(35.)), cx);
+        assert_eq!(drawn(&shell, 0, cx).len(), 4);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut after = positions(&shell, 0, cx);
+    assert!(after.remove("plans").is_some());
+    assert_eq!(after, moved(&before, "members", (25., 35.)));
+}
+
+#[gpui_kit::test]
+async fn an_arrangement_is_saved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    let (window, shell) = open(cx).await;
+    drag_entity((0, 1), (40., 10.), window, &shell, cx);
+    cx.update_window(window, |_, window, cx| {
+        let file = file(&shell, cx);
+        let start = file.camera.to_screen(file.name_area(&file.diagrams[1]).center()).map(px);
+        window.drag(start, start + point(px(20.), px(30.)), cx);
+    })
+    .unwrap();
+    let state =
+        |cx: &mut TestAppContext| [0, 1].map(|diagram| (positions(&shell, diagram, cx), placed(&shell, diagram, cx)));
+    let before = state(cx);
+    press(keys!("s"), window, cx);
+    save_at(Some(path.clone()), cx);
+    let text = fs::read_to_string(&path).unwrap();
+    let layouts = text.split("--- layout: ").skip(1).map(|layout| layout.trim().lines().count()).collect::<Vec<_>>();
+    // The name, the placement, and the three entities of the first diagram only.
+    assert_eq!(layouts, [5, 2], "{text}");
+    let numbers = text.split("--- layout: ").skip(1).flat_map(|layout| layout.lines().skip(1));
+    assert!(numbers.clone().all(|line| !line.contains('.')), "{text}");
+
+    press(keys!("w"), window, cx);
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+    open_path(&path, &shell, window, cx);
+    assert_eq!(state(cx), before);
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+}
+
+#[gpui_kit::test]
+async fn opening_places_entities_without_a_position(cx: &mut TestAppContext) {
+    // As if someone had added `plans` in another editor.
+    let manual = kei::Positions::from([("users".to_string(), point(0., 0.)), ("teams".to_string(), point(400., 0.))]);
+    let mut content = with_code("users {}\nteams {}\nplans {}\n");
+    content.diagrams[0].manual = Some(manual.clone());
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    let before = positions(&shell, 0, cx);
+    assert!(before.len() == 3 && manual.iter().all(|(name, at)| before[name] == *at), "{before:?}");
+    drag_entity((0, 1), (0., 90.), window, &shell, cx);
+    edit("// moved\n", &shell, window, cx);
+    assert_eq!(positions(&shell, 0, cx)["plans"], before["plans"]);
+}
+
+#[gpui_kit::test]
+async fn positions_of_unknown_kinds_are_kept(cx: &mut TestAppContext) {
+    let mut content = with_code("flow-chart\n\nStart > End\n");
+    content.diagrams[0].manual = Some(kei::Positions::from([("Start".to_string(), point(1., 2.))]));
+    let (_, shell) = open_file(content.clone(), Settings::default(), cx).await;
+    cx.update(|cx| assert_eq!(kei::read(&file(&shell, cx).text(cx)), Ok(content)));
 }
 
 /// Writes `target/large.kei`, for looking at how fast the canvas is: 3 diagrams with 100 entities

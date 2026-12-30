@@ -1,26 +1,29 @@
-//! The canvas: paints the diagrams of a file, pans, zooms, selects, and jumps to the code.
+//! The canvas: paints the diagrams of a file, pans, zooms, selects, drags, and jumps to the code.
 
 use std::{rc::Rc, sync::LazyLock, time::Instant};
 
+use gpui_kit::base::Popover;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent,
-    Size, Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad,
+    App, BorderStyle, Bounds, Context, DispatchPhase, Empty, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point,
+    ScrollEvent, Size, Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad,
     transparent_black,
 };
 
 use super::{
+    arrange::Drag,
+    buttons::{canvas_button, menu_row},
     camera::Camera,
     colour_picker::{self, ColourPicker},
-    free_area,
+    floating, free_area,
     look::{self, hsla},
     open_file::{DiagramId, NAME, OpenFile},
 };
 use crate::scene::{Font, Scene, Shape};
 
-gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, ClosePicker]);
+gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, Undo, Redo, CancelDrag, ClosePicker]);
 
 /// Where the canvas's shortcuts apply.
 pub const CONTEXT: &str = "Canvas";
@@ -38,6 +41,13 @@ const SELECTED_FRAME_BORDER: f32 = 2.;
 /// How many pixels the pointer may move between pressing and releasing a button in a click.
 const CLICK: f32 = 4.;
 
+/// From the frame to the button above its right corner, at every zoom.
+const RESET_RISE: f32 = 4.;
+const RESET_RIGHT: f32 = 6.;
+/// The least distance between the diagram's name and that button.
+const RESET_SPACE: f32 = 8.;
+const RESET: &str = "Reset layout";
+
 /// Text that would be smaller, in pixels, is left out.
 const SMALLEST_TEXT: f32 = 3.;
 /// Text grows in steps of 2% while zooming. GPUI draws every letter anew for each size, and keeps
@@ -52,8 +62,10 @@ pub struct Canvas {
     focus: FocusHandle,
     /// The drag that pans, if there is one.
     pan: Option<Pan>,
-    /// The click on a diagram, until the button is released or the pointer has moved too far.
-    click: Option<Click>,
+    /// The press on a diagram, until the button is released.
+    drag: Option<Drag>,
+    /// The diagram whose frame has its menu open, and where.
+    menu: Option<(DiagramId, Point<Pixels>)>,
     /// Beside the selected entity, once that was clicked.
     picker: Option<Entity<ColourPicker>>,
     /// Whether the Space key is held, so that a drag pans wherever it starts.
@@ -63,15 +75,10 @@ pub struct Canvas {
 
 struct Pan {
     button: MouseButton,
-    /// Where the pointer was last.
+    /// Where the pointer was last. While this may be a click, that is where the button was pressed.
     pointer: Point<f32>,
-}
-
-struct Click {
-    /// Where the button was pressed.
-    pointer: Point<f32>,
-    /// The name of the entity there, or `None` for the rest of a diagram.
-    entity: Option<String>,
+    /// Whether this is still a click on the empty canvas.
+    click: bool,
 }
 
 impl Canvas {
@@ -94,81 +101,144 @@ impl Canvas {
                 }
             }),
         ];
-        Self { file, focus, pan: None, click: None, picker: None, space: false, _subscriptions: subscriptions }
+        Self { file, focus, pan: None, drag: None, menu: None, picker: None, space: false, _subscriptions: subscriptions }
     }
 
-    fn move_camera(&self, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
+    fn move_camera(&mut self, window: &Window, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
         self.file.update(cx, |file, cx| {
             file.camera = change(file.camera);
             file.fitted = false;
             cx.notify();
         });
+        self.keep_hold(window, cx);
     }
 
-    fn show_all(&self, window: &Window, cx: &mut Context<Self>) {
+    fn show_all(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.file.update(cx, |file, cx| {
             file.fit(free_area(window, cx));
             cx.notify();
         });
+        self.keep_hold(window, cx);
     }
 
     /// Zooms around the middle of the free area.
-    fn zoom(&self, window: &Window, cx: &mut Context<Self>, zoom: impl FnOnce(f32) -> f32) {
+    fn zoom(&mut self, window: &Window, cx: &mut Context<Self>, zoom: impl FnOnce(f32) -> f32) {
         let middle = free_area(window, cx).center();
-        self.move_camera(cx, |camera| camera.zoom_to(middle, zoom(camera.zoom)));
+        self.move_camera(window, cx, |camera| camera.zoom_to(middle, zoom(camera.zoom)));
     }
 
     fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        // Another button may still be down.
+        self.pan = None;
+        self.end_drag(cx);
         let pointer = event.position.map(Pixels::as_f32);
-        let (file, clicks) = (self.file.read(cx), event.button == MouseButton::Left && !self.space);
-        let (diagram, entity) = match hit(file, file.camera.to_canvas(pointer)) {
+        let clicks = event.button == MouseButton::Left && !self.space;
+        let file = self.file.read(cx);
+        let at = file.camera.to_canvas(pointer);
+        let (diagram, entity) = match hit(file, at) {
             Hit::Entity(diagram, entity) if clicks => (diagram, Some(entity)),
             Hit::Diagram(diagram) if clicks => (diagram, None),
             _ => {
-                self.pan = Some(Pan { button: event.button, pointer });
+                self.pan = Some(Pan { button: event.button, pointer, click: clicks });
                 return;
             }
         };
-        let entity = self.file.update(cx, |file, cx| {
+        self.drag = self.file.update(cx, |file, cx| {
             file.select(diagram);
             cx.notify();
-            // By name, because the drawing may change before the button is released.
-            Some(file.selected_diagram()?.drawn.entities[entity?].name.clone())
+            let entity = entity.and_then(|entity| Some(file.diagram(diagram)?.drawn.entities[entity].name.clone()));
+            file.grab(diagram, entity, at)
         });
-        self.click = Some(Click { pointer, entity });
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        self.click.take_if(|click| {
-            let by = event.position.map(Pixels::as_f32) - click.pointer;
-            event.pressed_button != Some(MouseButton::Left) || by.x.hypot(by.y) >= CLICK
+    /// Opens the menu of the frame under the pointer. An entity has none.
+    fn open_menu(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pan = None;
+        self.end_drag(cx);
+        let file = self.file.read(cx);
+        let Hit::Diagram(diagram) = hit(file, file.camera.to_canvas(event.position.map(Pixels::as_f32))) else {
+            return;
+        };
+        if file.diagram(diagram).is_some_and(|diagram| diagram.manual.is_some()) {
+            self.menu = Some((diagram, event.position));
+        }
+        self.file.update(cx, |file, cx| {
+            file.select(diagram);
+            cx.notify();
         });
+    }
+
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pointer = event.position.map(Pixels::as_f32);
+        // In both cases, the button may have been released where the window did not notice.
+        if self.drag.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) { self.follow(pointer, cx) } else { self.end_drag(cx) }
+        }
         let Some(pan) = &mut self.pan else { return };
-        // The button may have been released where the window did not notice.
         if event.pressed_button != Some(pan.button) {
             self.pan = None;
             return;
         }
-        let pointer = event.position.map(Pixels::as_f32);
-        let by = pointer - std::mem::replace(&mut pan.pointer, pointer);
-        self.move_camera(cx, |camera| Camera { pan: camera.pan + by, ..camera });
+        let by = pointer - pan.pointer;
+        pan.click &= by.x.hypot(by.y) < CLICK;
+        if !pan.click {
+            pan.pointer = pointer;
+            self.move_camera(window, cx, |camera| Camera { pan: camera.pan + by, ..camera });
+        }
+    }
+
+    /// Moves what is dragged to the pointer, once that has moved too far for a click.
+    fn follow(&mut self, pointer: Point<f32>, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        self.file.update(cx, |file, cx| {
+            let pointer = file.camera.to_canvas(pointer);
+            let Some(held) = file.held(drag) else { return };
+            let by = (pointer - held) * file.camera.zoom;
+            if drag.moved || by.x.hypot(by.y) >= CLICK {
+                file.drag(drag, pointer, cx);
+            }
+        });
+    }
+
+    /// Keeps what is dragged under the pointer while the camera moves.
+    fn keep_hold(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.drag.as_ref().is_some_and(|drag| drag.moved) {
+            self.follow(window.mouse_position().map(Pixels::as_f32), cx);
+        }
+    }
+
+    /// Leaves what is dragged where it is.
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take().filter(|drag| drag.moved) {
+            self.file.update(cx, |file, cx| file.finish(drag, cx));
+        }
+    }
+
+    fn cancel_drag(&mut self, _: &CancelDrag, _: &mut Window, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(drag) => self.file.update(cx, |file, cx| file.cancel(drag, cx)),
+            None => cx.propagate(),
+        }
     }
 
     fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.pan.take_if(|pan| pan.button == event.button);
-        if event.button != MouseButton::Left {
-            return;
+        let pan = self.pan.take_if(|pan| pan.button == event.button);
+        let mut clicked = pan.is_some_and(|pan| pan.click).then_some(None);
+        if event.button == MouseButton::Left {
+            self.follow(event.position.map(Pixels::as_f32), cx);
+            clicked = clicked.or(self.drag.take_if(|drag| !drag.moved).map(|drag| drag.entity));
+            self.end_drag(cx);
         }
-        let Some(click) = self.click.take() else { return };
+        let Some(entity) = clicked else { return };
         self.file.update(cx, |file, cx| {
-            match &click.entity {
+            match &entity {
                 Some(entity) => file.select_entity(entity, window, cx),
                 None => file.selected_entity = None,
             }
             cx.notify();
         });
         self.picker =
-            click.entity.and_then(|entity| ColourPicker::new(&self.file, &entity, self.focus.clone(), window, cx));
+            entity.and_then(|entity| ColourPicker::new(&self.file, &entity, self.focus.clone(), window, cx));
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,17 +275,85 @@ impl Canvas {
         let mut by = event.delta.pixel_delta(window.line_height()).map(Pixels::as_f32);
         if event.modifiers.secondary(cx) {
             let pointer = event.position.map(Pixels::as_f32);
-            return self.move_camera(cx, |camera| camera.zoom_at(pointer, (by.y / ZOOM_SCROLL).exp()));
+            return self.move_camera(window, cx, |camera| camera.zoom_at(pointer, (by.y / ZOOM_SCROLL).exp()));
         }
         // Some systems turn the wheel sideways themselves while Shift is held.
         if event.modifiers.shift && by.x == 0. {
             by = point(by.y, 0.);
         }
-        self.move_camera(cx, |camera| Camera { pan: camera.pan + by, ..camera });
+        self.move_camera(window, cx, |camera| Camera { pan: camera.pan + by, ..camera });
     }
 
-    fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_camera(cx, |camera| camera.zoom_at(event.position.map(Pixels::as_f32), 1. + event.delta));
+    fn pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_camera(window, cx, |camera| camera.zoom_at(event.position.map(Pixels::as_f32), 1. + event.delta));
+    }
+
+    /// Whether the arrangement can change by a shortcut. Something else is going on during a drag, and
+    /// while the menu is open.
+    fn at_rest(&self) -> bool {
+        self.drag.is_none() && self.menu.is_none()
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.at_rest() {
+            self.file.update(cx, |file, cx| file.undo(cx));
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.at_rest() {
+            self.file.update(cx, |file, cx| file.redo(cx));
+        }
+    }
+
+    fn reset_layout(&mut self, diagram: DiagramId, window: &mut Window, cx: &mut Context<Self>) {
+        self.file.update(cx, |file, cx| file.reset_layout(diagram, cx));
+        // The button that had the focus is gone now, and undoing has to work.
+        self.focus.focus(window, cx);
+    }
+
+    /// The button above the right corner of the selected diagram's frame, if it was arranged by hand.
+    fn reset_button(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let file = self.file.read(cx);
+        let diagram = file.selected_diagram().filter(|diagram| diagram.manual.is_some())?;
+        let id = diagram.id;
+        let corner = file.camera.to_screen(diagram.frame().top_right());
+        // A frame may be too narrow for both, and then the button reaches beyond its corner.
+        let left = file.camera.to_screen(file.name_area(diagram).top_right()).x + RESET_SPACE;
+        let button = canvas_button("reset-layout", "undo-2", RESET, window, cx)
+            .on_click(cx.listener(move |canvas, _, window, cx| canvas.reset_layout(id, window, cx)));
+        let row = div().absolute().left(px(left)).min_w(px((corner.x - RESET_RIGHT - left).max(0.)));
+        // As high as nothing, so that the button stands on it.
+        Some(row.top(px(corner.y - RESET_RISE)).h_0().flex().justify_end().items_end().child(button))
+    }
+
+    /// The menu of a diagram's frame.
+    fn frame_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (diagram, at) = self.menu?;
+        let canvas = cx.weak_entity();
+        let close = {
+            let canvas = canvas.clone();
+            move |open: &bool, _: &mut Window, cx: &mut App| {
+                let close = |canvas: &mut Canvas, cx: &mut Context<Canvas>| {
+                    canvas.menu = None;
+                    cx.notify();
+                };
+                if !open {
+                    canvas.update(cx, close).ok();
+                }
+            }
+        };
+        let menu = Popover::new("frame-menu").open(true).on_open_change(close);
+        // It opens at the pointer, so there is no button.
+        let menu = menu.trigger_with(|_, _, _| Empty.into_any_element()).absolute().left(at.x).top(at.y);
+        Some(menu.content(move |_, window, cx| {
+            let reset = menu_row(RESET, false, window, cx).on_click(cx.listener(move |menu, _, window, cx| {
+                menu.dismiss(window, cx);
+                canvas.update(cx, |canvas, cx| canvas.reset_layout(diagram, window, cx)).ok();
+            }));
+            let rows = floating(div(), cx).relative().p(px(5.)).flex().flex_col().whitespace_nowrap().child(reset);
+            rows.id("frame-rows").test_support()
+        }))
     }
 }
 
@@ -234,13 +372,13 @@ impl Render for Canvas {
             div().absolute().left(at.x).top(at.y).child(picker).on_mouse_down_out(cx.listener(Self::leave_picker))
         });
         // Apart from the canvas, so that keys pressed in the picker do nothing there.
-        div().size_full().relative().child(self.surface(cx)).children(picker)
+        div().size_full().relative().child(self.surface(window, cx)).children(picker)
     }
 }
 
 impl Canvas {
     /// The canvas without what floats on it.
-    fn surface(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn surface(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let press = |canvas: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
             canvas.press(event, cx);
         };
@@ -255,6 +393,9 @@ impl Canvas {
             .on_action(cx.listener(|canvas, _: &ZoomOut, window, cx| canvas.zoom(window, cx, |zoom| zoom / ZOOM_STEP)))
             .on_action(cx.listener(|canvas, _: &ActualSize, window, cx| canvas.zoom(window, cx, |_| 1.)))
             .on_action(cx.listener(|canvas, _: &ShowAll, window, cx| canvas.show_all(window, cx)))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::cancel_drag))
             .on_key_down(cx.listener(|canvas, event: &KeyDownEvent, _, _| {
                 canvas.space |= event.keystroke.key == "space";
             }))
@@ -263,9 +404,12 @@ impl Canvas {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(press))
             .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(Self::pinch))
             .child(drawing(self.file.read(cx), cx.entity(), cx))
+            .children(self.reset_button(window, cx))
+            .children(self.frame_menu(cx))
     }
 }
 
@@ -306,9 +450,9 @@ fn drawing(file: &OpenFile, view: Entity<Canvas>, cx: &App) -> impl IntoElement 
 
         window.on_mouse_event({
             let view = view.clone();
-            move |event: &MouseMoveEvent, phase, _, cx| {
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    view.update(cx, |canvas, cx| canvas.drag(event, cx));
+                    view.update(cx, |canvas, cx| canvas.pointer_moved(event, window, cx));
                 }
             }
         });

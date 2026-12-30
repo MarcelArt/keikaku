@@ -62,8 +62,34 @@ pub fn positions(
     placed.into_iter().flatten().map(|b| b.origin).collect()
 }
 
+/// If exactly one stored name is no longer in the code and exactly one name has no position, the new
+/// name takes over the old one's position. Returns the old and the new name if that happened.
+pub fn adopt(manual: &mut Positions, names: &[&str]) -> Option<(String, String)> {
+    let stored = manual.keys().map(String::as_str).collect::<Vec<_>>();
+    let (old, new) = renamed(&stored, names)?;
+    rename(manual, &old, &new);
+    Some((old, new))
+}
+
+/// The old and the new name of an entity, if the only difference between two lists of names is that
+/// one is gone and another one is new.
+pub fn renamed(before: &[&str], after: &[&str]) -> Option<(String, String)> {
+    let only = |names: &[&str], others: &[&str]| {
+        let mut missing = names.iter().filter(|name| !others.contains(name));
+        missing.next().filter(|_| missing.next().is_none()).map(|name| name.to_string())
+    };
+    Some((only(before, after)?, only(after, before)?))
+}
+
+/// Gives the position of `old` to `new`, if there is one.
+pub fn rename(manual: &mut Positions, old: &str, new: &str) {
+    if let Some(at) = manual.remove(old) {
+        manual.insert(new.into(), at);
+    }
+}
+
 /// Positions for `sizes`, given `pairs` of (one side, many side) as indices into it. They are
-/// always the same for the same input.
+/// always the same for the same input, and whole numbers, so that they are readable in a file.
 pub fn arrange(sizes: &[Size<f32>], pairs: &[(usize, usize)]) -> Vec<Point<f32>> {
     let graph = json!({
         "id": "root",
@@ -87,7 +113,8 @@ pub fn arrange(sizes: &[Size<f32>], pairs: &[(usize, usize)]) -> Vec<Point<f32>>
             .collect::<Vec<_>>(),
     });
     let read = |out: Value| -> Option<Vec<Point<f32>>> {
-        let position = |child: &Value| Some(point(child["x"].as_f64()? as f32, child["y"].as_f64()? as f32));
+        let position =
+            |child: &Value| Some(point(child["x"].as_f64()?.round() as f32, child["y"].as_f64()?.round() as f32));
         out["children"].as_array()?.iter().map(position).collect()
     };
     // `elkrs` is young, so neither an error nor a panic in it may cost the user the diagram.
@@ -143,7 +170,7 @@ pub fn free_spot(size: Size<f32>, near: Point<f32>, taken: &[Bounds<f32>]) -> Po
 mod tests {
     use gpui_kit::{Bounds, Point, Size, bounds, point, size};
 
-    use super::{arrange, free_spot, pairs, positions, rows};
+    use super::{adopt, arrange, free_spot, pairs, positions, renamed, rows};
     use crate::{erd, kei};
 
     const EXAMPLE: &str = include_str!("../assets/samples/example.kei");
@@ -244,6 +271,52 @@ mod tests {
         assert_eq!(placed[0], point(boxes[1].right() + 100., teams.y - 40. - 90.));
         // Nothing is related to `alone`, so it goes to the right of everything.
         assert_eq!(placed[3], point(boxes[2].right() + 100., placed[0].y));
+    }
+
+    #[test]
+    fn a_new_name_adopts_the_position_of_the_one_that_is_gone() {
+        let at = |x: f32| point(x, 0.);
+        let stored = |names: &[(&str, f32)]| -> kei::Positions {
+            names.iter().map(|&(name, x)| (name.to_string(), at(x))).collect()
+        };
+        let mut manual = stored(&[("users", 1.), ("teams", 2.), ("plans", 3.)]);
+        let before = manual.clone();
+        assert_eq!(adopt(&mut manual, &["users", "teams", "plans"]), None);
+
+        // Renamed at once.
+        let names = Some(("users".to_string(), "people".to_string()));
+        assert_eq!(adopt(&mut manual, &["people", "teams", "plans"]), names);
+        assert_eq!(manual, stored(&[("people", 1.), ("teams", 2.), ("plans", 3.)]));
+
+        // Removed first, and another one added later.
+        assert_eq!(adopt(&mut manual, &["people", "teams"]), None);
+        assert_eq!(manual.len(), 3);
+        assert!(adopt(&mut manual, &["people", "teams", "prices"]).is_some());
+        assert_eq!(manual, stored(&[("people", 1.), ("teams", 2.), ("prices", 3.)]));
+
+        // Nobody knows which of two it was, or which of two it is now.
+        let mut manual = before.clone();
+        assert_eq!(adopt(&mut manual, &["users", "prices"]), None);
+        assert_eq!(adopt(&mut manual, &["users", "teams", "prices", "orders"]), None);
+        assert_eq!(manual, before);
+    }
+
+    #[test]
+    fn notices_a_new_name() {
+        let names = Some(("a".to_string(), "c".to_string()));
+        assert_eq!(renamed(&["a", "b"], &["c", "b"]), names);
+        assert_eq!(renamed(&["a", "b"], &["b", "c"]), names);
+        for after in [&["a", "b"][..], &["b"], &["a", "b", "c"], &["c"], &["c", "d"], &["c", "b", "d"], &[]] {
+            assert_eq!(renamed(&["a", "b"], after), None, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn automatic_positions_are_whole() {
+        let sizes = [size(100.3, 80.), size(160.7, 200.1), size(120.2, 40.9)];
+        let placed = arrange(&sizes, &[(0, 1), (0, 2)]);
+        assert_ne!(placed, rows(&sizes));
+        assert!(placed.iter().all(|at| at.map(f32::round) == *at), "{placed:?}");
     }
 
     #[test]

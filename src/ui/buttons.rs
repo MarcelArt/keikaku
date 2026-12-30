@@ -47,6 +47,27 @@ pub fn icon_button(id: &'static str, icon: &str, name: &'static str, window: &mu
         .child(hover_icon(icon, 16., muted, text, id))
 }
 
+/// A button that stands on the canvas itself, so it is filled.
+pub fn canvas_button(id: &'static str, icon: &str, label: &'static str, window: &mut Window, cx: &mut App) -> Button {
+    let theme = cx.theme();
+    let (fill, hovered, text) = (theme.secondary, theme.secondary_hover, theme.secondary_foreground);
+    plain_button(id, 7., window, cx)
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .gap(px(6.))
+        .bg(fill)
+        .hover(move |style| style.bg(hovered))
+        .text_color(text)
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .accessibility_label(label)
+        // Neither a press nor a drag on it reaches the canvas, but the wheel does.
+        .block_mouse_except_scroll()
+        .child(hover_icon(icon, 13., text, text, id))
+        .child(label)
+}
+
 /// An icon in `colour`, and in `hovered` while the pointer is on the element with the group `group`.
 /// The kit's `Icon` keeps the colour that it starts with.
 pub fn hover_icon(name: &str, size: f32, colour: Hsla, hovered: Hsla, group: impl Into<SharedString>) -> Svg {

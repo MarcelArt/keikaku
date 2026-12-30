@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::{
+    arrange::{Arrangement, Change, Drag, History},
     camera::Camera,
     code_editor,
     look::{self, Look},
@@ -49,6 +50,8 @@ pub struct OpenFile {
     pub camera: Camera,
     /// Whether the camera shows everything, and has to go on doing so when the window's size changes.
     pub fitted: bool,
+    /// The changes of arrangements, apart from those of the code, which are in the editors.
+    history: History,
     measure: Rc<dyn Measure>,
 }
 
@@ -62,20 +65,22 @@ pub struct OpenDiagram {
     /// Its text is the diagram's code.
     pub editor: Entity<EditorState>,
     pub placement: Point<f32>,
-    /// `None` while the layout is automatic.
+    /// `None` while the layout is automatic. Otherwise, every entity in `erd` has a position here. So do
+    /// names that are gone from the code, in case they return.
     pub manual: Option<kei::Positions>,
     /// What the code contains at this moment.
     pub erd: Rc<Erd>,
     /// What the scene shows. It is older than `erd` while a layout is on its way.
     pub drawn: Rc<Erd>,
-    boxes: Boxes,
+    /// What `positions` was worked out from. `None` if that is not an automatic layout.
+    boxes: Option<Boxes>,
     /// Where the entities are, in the order of `drawn`.
     pub positions: Vec<Point<f32>>,
     pub scene: Rc<Scene>,
     /// The entity whose colour was the last change of the code, and the code since then. `None` if
     /// something else has changed.
     coloured: Option<(String, String)>,
-    /// Works out the layout for `erd`. A newer one replaces it, which stops it.
+    /// Works out the automatic layout for `erd`. A newer one replaces it, which stops it.
     arranging: Option<Task<()>>,
     /// Follows the changes of the code for as long as the diagram is open.
     _changes: Subscription,
@@ -124,6 +129,7 @@ impl OpenFile {
             selected_entity: None,
             camera,
             fitted: false,
+            history: History::default(),
             measure,
         };
         if file.path.is_some() {
@@ -134,11 +140,10 @@ impl OpenFile {
 
     /// The file as it is saved, with everything it contains at this moment.
     pub fn text(&self, cx: &App) -> String {
-        let diagrams = self.diagrams.iter().map(|diagram| kei::Diagram {
-            name: diagram.name.clone(),
-            code: diagram.code(cx),
-            placement: diagram.placement,
-            manual: diagram.manual.clone(),
+        let diagrams = self.diagrams.iter().map(|diagram| {
+            let code = diagram.code(cx);
+            let manual = diagram.manual_to_save(&code);
+            kei::Diagram { name: diagram.name.clone(), code, placement: diagram.placement, manual }
         });
         kei::write(&KeiFile { diagrams: diagrams.collect() })
     }
@@ -227,21 +232,41 @@ impl OpenFile {
         Some(Bounds::from_corners(start, end))
     }
 
-    /// Follows a change of a diagram's code. The scene stays as it was until the new layout is there.
+    /// Follows a change of a diagram's code.
     fn code_changed(&mut self, id: DiagramId, cx: &mut Context<Self>) {
         let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
         let code = diagram.code(cx);
-        diagram.erd = Rc::new(read(&code));
+        let erd = Rc::new(read(&code));
+        let before = std::mem::replace(&mut diagram.erd, erd);
         diagram.coloured.take_if(|(_, coloured)| *coloured != code);
         code_editor::underline(&diagram.editor, &diagram.erd.problems, cx);
+        // Compares with the code just before, because `manual` may also have names that are long gone.
+        if let Some((old, new)) = layout::renamed(&names(&before), &names(&diagram.erd)) {
+            if let Some(manual) = &mut diagram.manual {
+                layout::rename(manual, &old, &new);
+            }
+            self.history.rename(id, &old, &new);
+        }
+        self.lay_out(id, cx);
+    }
+
+    /// Works out where the entities go, after a change of the code or of the arrangement. The scene
+    /// stays as it was until a new automatic layout is there.
+    fn lay_out(&mut self, id: DiagramId, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        // There may be one for some code in between.
+        diagram.arranging = None;
         let boxes = Boxes::of(&diagram.erd, &*self.measure);
-        if boxes == diagram.boxes {
-            // There may be one for some code in between.
-            diagram.arranging = None;
+        if let Some(manual) = &mut diagram.manual {
+            if let Some((old, new)) = layout::adopt(manual, &names(&diagram.erd)) {
+                self.history.rename(id, &old, &new);
+            }
+            (diagram.positions, diagram.boxes) = (boxes.place(manual), None);
+            diagram.draw(&*self.measure, cx);
+        } else if diagram.boxes.as_ref() == Some(&boxes) {
             diagram.draw(&*self.measure, cx);
         } else {
-            let manual = diagram.manual.clone();
-            let positions = cx.background_spawn(async move { (boxes.positions(manual.as_ref()), boxes) });
+            let positions = cx.background_spawn(async move { (boxes.arrange(), boxes) });
             diagram.arranging = Some(cx.spawn(async move |file, cx| {
                 let (positions, boxes) = positions.await;
                 file.update(cx, |file, cx| file.arranged(id, boxes, positions, cx)).ok();
@@ -250,12 +275,110 @@ impl OpenFile {
         cx.notify();
     }
 
-    /// Shows a diagram's code in the layout that was worked out for it.
+    /// Shows a diagram's code in the automatic layout that was worked out for it.
     fn arranged(&mut self, id: DiagramId, boxes: Boxes, positions: Vec<Point<f32>>, cx: &mut Context<Self>) {
         let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
-        (diagram.boxes, diagram.positions) = (boxes, positions);
+        (diagram.boxes, diagram.positions) = (Some(boxes), positions);
         diagram.draw(&*self.measure, cx);
         cx.notify();
+    }
+
+    /// Gives a diagram another arrangement. Entities that are newer than it stay where they are.
+    fn arrange(&mut self, id: DiagramId, arrangement: Arrangement, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        diagram.placement = arrangement.placement;
+        let present = std::mem::replace(&mut diagram.manual, arrangement.manual);
+        if let Some(manual) = &mut diagram.manual {
+            for (name, at) in present.into_iter().flatten() {
+                manual.entry(name).or_insert(at);
+            }
+        }
+        self.lay_out(id, cx);
+    }
+
+    /// Starts to drag a diagram, or one of its entities. `pointer` is a point of the canvas.
+    pub fn grab(&self, diagram: DiagramId, entity: Option<String>, pointer: Point<f32>) -> Option<Drag> {
+        let grabbed = self.diagram(diagram)?;
+        let grab = pointer - grabbed.corner(entity.as_deref())?;
+        Some(Drag { diagram, entity, grab, before: grabbed.arrangement(), moved: false })
+    }
+
+    /// Where a drag holds on to the canvas, which is under the pointer as soon as something moves.
+    pub fn held(&self, drag: &Drag) -> Option<Point<f32>> {
+        Some(self.diagram(drag.diagram)?.corner(drag.entity.as_deref())? + drag.grab)
+    }
+
+    /// Moves what is dragged to the pointer, which is at a point of the canvas. The first time, this
+    /// freezes the layout around a dragged entity.
+    pub fn drag(&mut self, drag: &mut Drag, pointer: Point<f32>, cx: &mut Context<Self>) {
+        let entity = drag.entity.as_deref();
+        if !std::mem::replace(&mut drag.moved, true) && entity.is_some() {
+            self.freeze(drag.diagram, cx);
+        }
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == drag.diagram) else { return };
+        let corner = pointer - drag.grab;
+        match entity {
+            Some(entity) => diagram.move_entity(entity, corner - diagram.placement, &*self.measure, cx),
+            None => diagram.placement = corner,
+        }
+        cx.notify();
+    }
+
+    /// Ends a drag that has moved something.
+    pub fn finish(&mut self, drag: Drag, cx: &mut Context<Self>) {
+        let Drag { diagram: id, entity, before, .. } = drag;
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        // Whole numbers keep the file readable.
+        match entity.as_deref() {
+            Some(entity) => {
+                if let Some(at) = diagram.position(entity) {
+                    diagram.move_entity(entity, at.map(f32::round), &*self.measure, cx);
+                }
+            }
+            None => diagram.placement = diagram.placement.map(f32::round),
+        }
+        self.history.add(Change { diagram: id, before, after: diagram.arrangement() });
+        cx.notify();
+    }
+
+    /// Ends a drag as if it had never begun.
+    pub fn cancel(&mut self, drag: Drag, cx: &mut Context<Self>) {
+        if drag.moved {
+            self.arrange(drag.diagram, drag.before, cx);
+        }
+    }
+
+    /// Makes an automatic layout manual, with every entity where it is on the canvas.
+    fn freeze(&mut self, id: DiagramId, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        if diagram.manual.is_none() {
+            let names = diagram.drawn.entities.iter().map(|entity| entity.name.clone());
+            diagram.manual = Some(names.zip(diagram.positions.iter().copied()).collect());
+            // The canvas may still wait for a layout that contains what was typed last.
+            self.lay_out(id, cx);
+        }
+    }
+
+    /// Makes the layout of a diagram automatic again. Its placement stays.
+    pub fn reset_layout(&mut self, id: DiagramId, cx: &mut Context<Self>) {
+        let Some(before) = self.diagram(id).map(OpenDiagram::arrangement) else { return };
+        let after = Arrangement { placement: before.placement, manual: None };
+        self.arrange(id, after.clone(), cx);
+        self.history.add(Change { diagram: id, before, after });
+    }
+
+    /// Takes the last change of an arrangement back.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.history.undo() {
+            self.arrange(change.diagram, change.before, cx);
+        }
+    }
+
+    /// Makes the change again that was taken back last.
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.history.redo() {
+            self.arrange(change.diagram, change.after, cx);
+        }
     }
 
     /// Moves the camera so that every diagram is in view in `free`.
@@ -284,7 +407,7 @@ impl OpenDiagram {
         window: &mut Window,
         cx: &mut Context<OpenFile>,
     ) -> OpenDiagram {
-        let kei::Diagram { name, code, placement, manual } = diagram;
+        let kei::Diagram { name, code, placement, mut manual } = diagram;
         let erd = Rc::new(read(&code));
         let editor = code_editor::new_editor(&code, cx.weak_entity(), window, cx);
         code_editor::underline(&editor, &erd.problems, cx);
@@ -294,17 +417,17 @@ impl OpenDiagram {
             }
         });
         let boxes = Boxes::of(&erd, measure);
-        let positions = boxes.positions(manual.as_ref());
+        let positions = manual.as_mut().map_or_else(|| boxes.arrange(), |manual| boxes.place(manual));
         let scene = draw(&code, &erd, &positions, measure, cx);
         OpenDiagram {
             id,
             name,
             editor,
             placement,
-            manual,
             drawn: erd.clone(),
             erd,
-            boxes,
+            boxes: manual.is_none().then_some(boxes),
+            manual,
             positions,
             scene,
             coloured: None,
@@ -322,7 +445,43 @@ impl OpenDiagram {
         self.coloured.as_ref().is_some_and(|(coloured, _)| coloured == entity)
     }
 
-    /// Draws what the code contains now. `boxes` and `positions` have to belong to it.
+    /// The stored positions without those of names that are gone from `code`, which is the diagram's.
+    fn manual_to_save(&self, code: &str) -> Option<kei::Positions> {
+        let manual = self.manual.as_ref()?;
+        if let DiagramKind::Unsupported(_) = DiagramKind::of(code) {
+            // Nobody knows which names the code contains, so nothing may get lost.
+            return Some(manual.clone());
+        }
+        let position = |entity: &erd::Entity| Some((entity.name.clone(), *manual.get(&entity.name)?));
+        Some(self.erd.entities.iter().filter_map(position).collect())
+    }
+
+    fn arrangement(&self) -> Arrangement {
+        Arrangement { placement: self.placement, manual: self.manual.clone() }
+    }
+
+    /// The position of an entity on the canvas, measured from the diagram's placement.
+    fn position(&self, entity: &str) -> Option<Point<f32>> {
+        let index = self.drawn.entities.iter().position(|drawn| drawn.name == entity)?;
+        Some(self.positions[index])
+    }
+
+    /// The corner of an entity, or the diagram's placement, in canvas units.
+    fn corner(&self, entity: Option<&str>) -> Option<Point<f32>> {
+        entity.map_or(Some(self.placement), |entity| Some(self.placement + self.position(entity)?))
+    }
+
+    /// Moves one entity of a manual layout. Everything else stays where it is.
+    fn move_entity(&mut self, entity: &str, to: Point<f32>, measure: &dyn Measure, cx: &App) {
+        let index = self.drawn.entities.iter().position(|drawn| drawn.name == entity);
+        if let (Some(index), Some(manual)) = (index, &mut self.manual) {
+            manual.insert(entity.into(), to);
+            self.positions[index] = to;
+            self.redraw(measure, cx);
+        }
+    }
+
+    /// Draws what the code contains now. `positions` has to belong to it.
     fn draw(&mut self, measure: &dyn Measure, cx: &App) {
         self.drawn = self.erd.clone();
         self.redraw(measure, cx);
@@ -350,10 +509,23 @@ impl Boxes {
         Boxes { names, sizes: scene::sizes(erd, measure), pairs: layout::pairs(erd) }
     }
 
-    fn positions(&self, manual: Option<&kei::Positions>) -> Vec<Point<f32>> {
-        let names = self.names.iter().map(String::as_str).collect::<Vec<_>>();
-        layout::positions(&names, &self.sizes, &self.pairs, manual)
+    /// The automatic layout.
+    fn arrange(&self) -> Vec<Point<f32>> {
+        layout::arrange(&self.sizes, &self.pairs)
     }
+
+    /// A manual layout. Entities without a stored position get one, so that they stay there.
+    fn place(&self, manual: &mut kei::Positions) -> Vec<Point<f32>> {
+        let names = self.names.iter().map(String::as_str).collect::<Vec<_>>();
+        let positions = layout::positions(&names, &self.sizes, &self.pairs, Some(manual));
+        let stored = names.into_iter().zip(positions);
+        // Whole numbers keep the file readable.
+        stored.map(|(name, at)| *manual.entry(name.into()).or_insert(at.map(f32::round))).collect()
+    }
+}
+
+fn names(erd: &Erd) -> Vec<&str> {
+    erd.entities.iter().map(|entity| entity.name.as_str()).collect()
 }
 
 /// What the code of a diagram contains. That is nothing if its kind is not supported yet.

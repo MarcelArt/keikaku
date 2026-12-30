@@ -8,6 +8,7 @@ macro_rules! keys {
     };
 }
 
+mod arrange;
 mod buttons;
 mod camera;
 mod canvas;
@@ -86,12 +87,19 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
         KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
         KeyBinding::new(keys!("1"), canvas::ShowAll, on_canvas),
+        // In the code, the kit has the same shortcuts for what was typed.
+        KeyBinding::new(keys!("z"), canvas::Undo, on_canvas),
+        KeyBinding::new(keys!("shift-z"), canvas::Redo, on_canvas),
         // Everywhere, because a click on an entity gives the focus to its code. Whatever else is open
         // comes first.
         KeyBinding::new("escape", canvas::ClosePicker, None),
+        KeyBinding::new("escape", canvas::CancelDrag, on_canvas),
         // Not with `keys!`, because Cmd+Space belongs to macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
     ]);
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("ctrl-y", canvas::Redo, on_canvas)]);
+    }
 }
 
 /// The settings in use, and the folder they are kept in.
