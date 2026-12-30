@@ -12,12 +12,12 @@ use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Wa
 /// How long changes are collected before they are reported.
 const PAUSE: Duration = Duration::from_millis(100);
 
-/// Watches the folders of files. Many programs replace a file instead of writing into it, which
-/// would end a watch on the file itself.
+/// Watches folders, for the files in them. Many programs replace a file instead of writing into it,
+/// which would end a watch on the file itself.
 pub struct Watch {
     /// `None` if the system does not allow any.
     watcher: Option<RecommendedWatcher>,
-    /// How many files need each folder.
+    /// How often each folder was added, by itself or for a file in it.
     folders: BTreeMap<PathBuf, usize>,
 }
 
@@ -51,7 +51,13 @@ impl Watch {
 
     /// Watches the folder of `path`. Several files in one folder share a watch.
     pub fn add(&mut self, path: &Path) {
-        let Some(folder) = path.parent() else { return };
+        if let Some(folder) = path.parent() {
+            self.add_folder(folder);
+        }
+    }
+
+    /// Watches every file that is directly in `folder`, now or later.
+    pub fn add_folder(&mut self, folder: &Path) {
         *self.folders.entry(folder.into()).or_default() += 1;
         // Also if it is watched already, because deleting a folder and making it again ends a watch.
         if let Some(watcher) = &mut self.watcher {
@@ -179,6 +185,24 @@ mod tests {
         fs::write(&second, "4").unwrap();
         cx.executor().timer(Duration::from_millis(300)).await;
         assert_eq!(*reported.0.borrow(), BTreeSet::new());
+    }
+
+    #[gpui_kit::test]
+    async fn a_folder_reports_new_files(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let [theme, neighbour] = ["night.json", "plan.kei"].map(|name| folder.path().join(name));
+        let reported = Reported::default();
+        let mut watch = reported.watch(cx);
+        watch.add_folder(folder.path());
+        fs::write(&theme, "1").unwrap();
+        assert!(reported.has(&theme, cx).await);
+
+        // A file that is closed leaves the folder to whoever added it.
+        watch.add(&neighbour);
+        watch.remove(&neighbour);
+        reported.clear(cx).await;
+        fs::write(&theme, "2").unwrap();
+        assert!(reported.has(&theme, cx).await);
     }
 
     // Windows does not let go of a folder at once, so there is no telling when it can be made again.

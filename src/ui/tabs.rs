@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::{
     BOTTOM, Config, Shell, TOP,
-    buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, menu_row, plain_button},
+    buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, menu_heading, menu_line, menu_row, plain_button},
     canvas::Canvas,
     diagram_list::DiagramList,
     empty_state, floating,
@@ -232,7 +232,7 @@ impl Shell {
         self.failed("Could not show the file dialog".into(), error.to_string(), cx);
     }
 
-    fn failed(&mut self, title: String, reason: String, cx: &mut Context<Self>) {
+    pub fn failed(&mut self, title: String, reason: String, cx: &mut Context<Self>) {
         self.notifications.update(cx, |notifications, cx| notifications.failed(title, reason, cx));
     }
 }
@@ -377,7 +377,8 @@ impl Shell {
 
 /// Changes by other programs.
 impl Shell {
-    /// Follows what other programs do to the open files. Call it before the first one is open.
+    /// Follows what other programs do to the open files and to the custom themes. Call it before the
+    /// first file is open.
     pub fn watch_files(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (shell, window) = (cx.weak_entity(), window.window_handle());
         let on_change = move |paths: Vec<PathBuf>, cx: &mut App| {
@@ -387,7 +388,9 @@ impl Shell {
             // Without the window, there is nothing left to follow.
             window.update(cx, |_, window, cx| change(window, cx)).ok();
         };
-        self.watch = Some(Watch::new(on_change, cx));
+        let mut watch = Watch::new(on_change, cx);
+        watch.add_folder(&cx.global::<Config>().themes());
+        self.watch = Some(watch);
     }
 
     /// Watches a file where it is now, instead of where it was.
@@ -405,8 +408,17 @@ impl Shell {
         }
     }
 
-    /// Looks again at every open file that is at one of `paths`. Saving a file here ends up here too.
+    /// Looks again at every open file that is at one of `paths`, and at the custom themes if one of
+    /// them is. Saving a file here ends up here too.
     pub fn changed_outside(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let themes = cx.global::<Config>().themes();
+        // The system may name the folder in another way, and moving it is a change too.
+        let is_theme = |path: &PathBuf| {
+            themes.starts_with(path) || path.parent().is_some_and(|folder| disk::same_file(folder, &themes))
+        };
+        if paths.iter().any(is_theme) {
+            self.reload_themes(window, cx);
+        }
         let is_at = |tab: &&Tab| {
             // A folder that is moved takes its files along.
             let at =
@@ -740,11 +752,8 @@ fn recent_files(shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut Context
     if recent.is_empty() {
         return None;
     }
-    let theme = cx.theme();
-    let (muted, border, mono) = (theme.muted_foreground, theme.border, theme.mono_font_family.clone());
-    let heading = div().px(px(9.)).pl(px(31.)).pt(px(9.)).pb(px(7.)).text_size(px(13.)).line_height(px(13.));
-    let heading = heading.font_weight(FontWeight::SEMIBOLD).text_color(muted).child("Recent files");
-    let mut rows = div().flex().flex_col().child(heading);
+    let (muted, mono) = (cx.theme().muted_foreground, cx.theme().mono_font_family.clone());
+    let mut rows = div().flex().flex_col().child(menu_heading("Recent files", cx));
     for (number, path) in recent.into_iter().enumerate() {
         let (shell, name, folder) = (shell.clone(), disk::name(&path), folder_of(&path));
         let name = without_ending(&name).to_string();
@@ -773,7 +782,7 @@ fn recent_files(shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut Context
         menu.dismiss(window, cx);
         Config::change(cx, |settings| settings.recent.clear());
     }));
-    Some(rows.child(div().my(px(5.)).mx(px(4.)).h(px(1.)).bg(border)).child(clear))
+    Some(rows.child(menu_line(cx)).child(clear))
 }
 
 /// The file's name as its tab shows it.
@@ -794,7 +803,7 @@ pub fn folder_of(path: &Path) -> String {
 }
 
 /// `names` in a sentence, such as `a.kei, b.kei and c.kei`.
-fn listed(names: &[String]) -> String {
+pub fn listed(names: &[String]) -> String {
     match names {
         [names @ .., last] if !names.is_empty() => format!("{} and {last}", names.join(", ")),
         _ => names.concat(),

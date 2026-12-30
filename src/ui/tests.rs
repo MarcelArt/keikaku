@@ -260,7 +260,12 @@ async fn the_themes_match_the_spec(cx: &mut TestAppContext) {
         let (first, second) = (row("Keikaku"), row("Ayu"));
         // 5 px of space, and a border of 1 px.
         assert_eq!((first.left() - menu.left(), menu.right() - first.right()), (px(6.), px(6.)));
-        assert_eq!((first.top() - menu.top(), menu.bottom() - list.bottom()), (px(6.), px(6.)));
+        assert_eq!(first.top() - menu.top(), px(6.));
+        // A line of 1 px with 5 px around it, and the two commands.
+        let commands = ["Duplicate this theme", "Open themes folder"].map(|id| window.find(id).bounds());
+        assert_eq!(commands.map(|row| row.size), [first.size; 2]);
+        assert_eq!((commands[0].top() - list.bottom(), commands[1].top()), (px(11.), commands[0].bottom()));
+        assert_eq!(menu.bottom() - commands[1].bottom(), px(6.));
         assert_eq!((first.size.height, second.top()), (px(29.), first.bottom()));
         // Eleven rows fit, and the others can be scrolled to.
         assert!(row("Kanagawa").bottom() <= list.bottom() && row("Material").bottom() > list.bottom());
@@ -296,6 +301,240 @@ async fn the_themes_open_at_the_current_one(cx: &mut TestAppContext) {
     press("escape", window, cx);
     click_on("theme", window, cx);
     assert!(in_view("theme-Nightfox", cx));
+}
+
+/// The text of a theme file with the default colours, except that `background` is the canvas of its
+/// only variant.
+fn theme_file(name: &str, background: Hex) -> String {
+    let palette = Palette { background, ..Theme::default().light.unwrap() };
+    let theme = Theme { name: name.into(), light: Some(palette), dark: None, ..Theme::default() };
+    serde_json::to_string_pretty(&theme).unwrap()
+}
+
+/// Opens the window with a custom theme in use. `text` is what its file `night.json` contains. Gives
+/// the path of that file too.
+async fn open_night(text: &str, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>, PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("themes").join("night.json");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    Settings { theme: "Night".into(), mode: Mode::Light, ..Settings::default() }.save(folder.path()).unwrap();
+    let (window, shell) = open_in(folder, cx).await;
+    (window, shell, path)
+}
+
+/// The colour of the canvas, and the name of the theme that the next start would use.
+fn look(cx: &mut TestAppContext) -> (Hsla, String) {
+    cx.update(|cx| (cx.theme().background, saved(cx).theme))
+}
+
+/// What the menu says about the custom themes, each as its label and whether it is the current one.
+/// Leaves the menu closed.
+fn custom_themes(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<(String, bool)> {
+    click_on("theme", window, cx);
+    let shown = step(window, cx, |window, _| {
+        let rows = window.within("theme-list").find_all_by_role(Role::RadioButton);
+        let custom = rows.iter().skip(theme::built_in().len());
+        custom.map(|row| (row.label().unwrap().to_string(), row.checked() == Some(true))).collect()
+    });
+    press("escape", window, cx);
+    shown
+}
+
+#[gpui_kit::test]
+async fn saving_a_theme_file_changes_the_app(cx: &mut TestAppContext) {
+    let (window, shell, path) = open_night(&theme_file("Night", Hex(0x101010)), cx).await;
+    assert_eq!(look(cx), (hsla(Hex(0x101010)), "Night".into()));
+    change(&path, &theme_file("Night", Hex(0x202020)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x202020)), "Night".into()));
+
+    // It is the same theme under any name, and under any name of its file.
+    change(&path, &theme_file("Midnight", Hex(0x303030)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x303030)), "Midnight".into()));
+    fs::rename(&path, path.with_file_name("midnight.json")).unwrap();
+    report(&path, &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x303030)), "Midnight".into()));
+
+    // Another theme only appears in the menu.
+    change(&path, &theme_file("Day", Hex(0xf0f0f0)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x303030)), "Midnight".into()));
+    assert_eq!(custom_themes(window, cx), [("Midnight".into(), true), ("Day".into(), false)]);
+    assert!(notifications(window, cx).is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_mistake_in_a_theme_file_changes_nothing(cx: &mut TestAppContext) {
+    let good = theme_file("Night", Hex(0x101010));
+    let (window, shell, path) = open_night(&good, cx).await;
+    let mistake = "Line 5: \"#10\" is not a colour. Use a code such as #1e66f5.";
+    let broken = good.replacen("#101010", "#10", 1);
+    change(&path, &broken, &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x101010)), "Night".into()));
+    assert_eq!(notifications(window, cx), [format!("Could not use night.json. {mistake}")]);
+    assert_eq!(custom_themes(window, cx), [(format!("Night. {mistake}"), true)]);
+
+    // It says so once.
+    cx.executor().advance_clock(Duration::from_secs(11));
+    change(&path, &broken, &shell, window, cx);
+    assert!(notifications(window, cx).is_empty());
+    change(&path, "{", &shell, window, cx);
+    assert_eq!(notifications(window, cx).len(), 1, "another mistake is worth telling");
+    // Nobody is interrupted because of a theme that is not in use.
+    cx.executor().advance_clock(Duration::from_secs(11));
+    let other = path.with_file_name("day.json");
+    change(&other, "{", &shell, window, cx);
+    assert!(notifications(window, cx).is_empty());
+    fs::remove_file(&other).unwrap();
+
+    change(&path, &theme_file("Night", Hex(0x202020)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x202020)), "Night".into()));
+    assert_eq!(custom_themes(window, cx), [("Night".into(), true)]);
+    // A name can be a mistake too.
+    change(&path, &theme_file("Gruvbox", Hex(0x303030)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x202020)), "Night".into()));
+    let taken = "Could not use night.json. There is already a theme called \"Gruvbox\".";
+    assert_eq!(notifications(window, cx), [taken]);
+}
+
+#[gpui_kit::test]
+async fn a_theme_file_that_is_deleted_gives_the_default(cx: &mut TestAppContext) {
+    let (window, shell, path) = open_night(&theme_file("Night", Hex(0x101010)), cx).await;
+    fs::remove_file(&path).unwrap();
+    report(&path, &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Theme::default().light.unwrap().background), "Keikaku".into()));
+    let gone = "The theme \"Night\" is gone. Its file was moved or deleted. The default theme is in use instead.";
+    assert_eq!(notifications(window, cx), [gone]);
+    assert_eq!(custom_themes(window, cx), []);
+}
+
+#[gpui_kit::test]
+async fn a_custom_theme_needs_one_variant(cx: &mut TestAppContext) {
+    let dark = Theme::default().dark.unwrap();
+    let theme = Theme { name: "Night".into(), author: None, light: None, dark: Some(dark.clone()) };
+    // The mode is Light.
+    open_night(&serde_json::to_string(&theme).unwrap(), cx).await;
+    assert_eq!(look(cx), (hsla(dark.background), "Night".into()));
+    cx.update(|cx| assert!(cx.theme().is_dark()));
+}
+
+#[gpui_kit::test]
+async fn a_theme_that_is_broken_at_the_start_comes_back(cx: &mut TestAppContext) {
+    let default = hsla(Theme::default().light.unwrap().background);
+    let (window, shell, path) = open_night("{", cx).await;
+    let expected = "Could not find the theme \"Night\". The default theme is in use instead. There is a mistake in \
+                    night.json.";
+    assert_eq!(notifications(window, cx), [expected]);
+    // The next start would look for it again.
+    assert_eq!(look(cx), (default, "Night".into()));
+    let error = "night.json. Line 1: EOF while parsing an object";
+    assert_eq!(custom_themes(window, cx), [(error.into(), false)]);
+    change(&path, &theme_file("Night", Hex(0x101010)), &shell, window, cx);
+    assert_eq!(look(cx), (hsla(Hex(0x101010)), "Night".into()));
+}
+
+#[gpui_kit::test]
+async fn a_theme_is_duplicated_and_opened(cx: &mut TestAppContext) {
+    let settings = Settings { theme: "Gruvbox".into(), mode: Mode::Dark, ..Settings::default() };
+    let (window, shell) = open_with(settings, cx).await;
+    let folder = cx.update(|cx| cx.global::<TestFolder>().0.path().join("themes"));
+    let choose = |row: &'static str, cx: &mut TestAppContext| {
+        click_on("theme", window, cx);
+        click_on(row, window, cx);
+        assert!(!shows("themes", window, cx), "choosing closes the menu");
+        cx.opened_path().unwrap()
+    };
+    let gruvbox = built_in("Gruvbox").dark.unwrap().background;
+    let first = choose("Duplicate this theme", cx);
+    assert_eq!(first, folder.join("gruvbox-copy.json"));
+    assert_eq!(look(cx), (hsla(gruvbox), "Gruvbox (copy)".into()));
+    assert_eq!(custom_themes(window, cx), [("Gruvbox (copy)".into(), true)]);
+    // The copy is the one that changes.
+    let changed = fs::read_to_string(&first).unwrap().replace(&gruvbox.to_string(), "#101010");
+    change(&first, &changed, &shell, window, cx);
+    assert_eq!(look(cx).0, hsla(Hex(0x101010)));
+
+    // The menu opens at the copy, far below the original.
+    click_on("theme", window, cx);
+    step(window, cx, |window, cx| window.scroll("theme-list", ScrollDelta::Pixels(point(px(0.), px(1000.))), cx));
+    click_on("theme-Gruvbox", window, cx);
+    press("escape", window, cx);
+    assert_eq!(choose("Duplicate this theme", cx), folder.join("gruvbox-copy-2.json"));
+    assert_eq!(look(cx), (hsla(gruvbox), "Gruvbox (copy 2)".into()));
+
+    assert_eq!(choose("Open themes folder", cx), folder);
+    // It is made again if it is gone.
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(choose("Open themes folder", cx), folder);
+    assert!(folder.is_dir());
+    assert!(notifications(window, cx).is_empty());
+    // Unless something is in the way.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, "").unwrap();
+    click_on("theme", window, cx);
+    click_on("Duplicate this theme", window, cx);
+    let shown = notifications(window, cx);
+    assert!(shown.iter().any(|shown| shown.starts_with("Could not duplicate the theme \"")), "{shown:?}");
+}
+
+#[gpui_kit::test]
+async fn custom_themes_match_the_spec(cx: &mut TestAppContext) {
+    let night = theme_file("Night", Hex(0x101010));
+    let (window, shell, path) = open_night(&night, cx).await;
+    change(&path.with_file_name("broken.json"), &night.replacen("muted", "mutde", 1), &shell, window, cx);
+    let broken = || ElementId::from((ElementId::from("theme-file"), "broken.json"));
+    click_on("theme", window, cx);
+    step(window, cx, |window, _| {
+        let row = |id: ElementId| window.find(id).bounds();
+        let (last, broken, night) = (row("theme-Vitesse".into()), row(broken()), row("theme-Night".into()));
+        // The heading, as in the folder menu. The menu opens at the current theme.
+        assert_eq!((broken.top() - last.bottom(), broken.size, night.top()), (px(29.), last.size, broken.bottom()));
+        let list = window.find("theme-list").bounds();
+        assert!(night.bottom() <= list.bottom() && last.top() >= list.top());
+    });
+
+    // There is nothing to choose, but the pointer shows what is wrong.
+    step(window, cx, |window, cx| window.click(broken(), cx));
+    assert_eq!(look(cx), (hsla(Hex(0x101010)), "Night".into()));
+    let panel = hsla(palette(cx).panel);
+    let panels = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        step(window, cx, |window, _| {
+            let quads = window.painted_quads().into_iter().filter(|quad| quad.background == panel.into());
+            quads.map(|quad| quad.bounds.map(|length| length.as_f32() / window.scale_factor())).collect::<Vec<_>>()
+        })
+    };
+    step(window, cx, |window, cx| window.hover("theme-Night", cx));
+    let before = panels(cx);
+    step(window, cx, |window, cx| window.hover(broken(), cx));
+    let after = panels(cx);
+    let tooltip = after.iter().find(|panel| !before.contains(panel)).expect("the tooltip is there");
+    // This explanation lists all fifteen keys, so it needs several lines.
+    assert!(tooltip.size.width <= 330. && tooltip.size.height > 60., "{tooltip:?}");
+}
+
+#[gpui_kit::test]
+async fn watches_the_themes(cx: &mut TestAppContext) {
+    // The system reports from a thread of its own, and in real time.
+    cx.executor().allow_parking();
+    let (window, shell, path) = open_night(&theme_file("Night", Hex(0x101010)), cx).await;
+    let watch = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| shell.watch_files(window, cx);
+    cx.update_window(window, |_, window, cx| shell.update(cx, |shell, cx| watch(shell, window, cx))).unwrap();
+    let becomes = async |background: Hex, cx: &mut TestAppContext| {
+        for _ in 0..60 {
+            if look(cx).0 == hsla(background) {
+                return true;
+            }
+            cx.executor().timer(Duration::from_millis(50)).await;
+        }
+        false
+    };
+    fs::write(&path, theme_file("Night", Hex(0x202020))).unwrap();
+    assert!(becomes(Hex(0x202020), cx).await);
+    // As many editors do it.
+    let draft = path.with_extension("draft");
+    fs::write(&draft, theme_file("Night", Hex(0x303030))).unwrap();
+    fs::rename(&draft, &path).unwrap();
+    assert!(becomes(Hex(0x303030), cx).await);
 }
 
 #[gpui_kit::test]

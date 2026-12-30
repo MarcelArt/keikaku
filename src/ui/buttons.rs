@@ -3,7 +3,7 @@
 use gpui_kit::base::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, FocusHandle, FontWeight, Hsla, SharedString, Svg, Window, div, px, relative, svg};
+use gpui_kit::{App, Div, ElementId, FocusHandle, FontWeight, Hsla, SharedString, Svg, Window, div, px, relative, svg};
 
 pub const FILLED_RADIUS: f32 = 9.;
 
@@ -109,6 +109,18 @@ pub fn menu_row(
         )
         // Higher than a line in a button, or cutting off the name would cut off the tail of a `g` too.
         .child(div().min_w_0().line_height(relative(1.4)).truncate().child(name))
+}
+
+/// The heading of a group of rows in a menu. It starts where their names do.
+pub fn menu_heading(text: &'static str, cx: &App) -> Div {
+    let heading = div().flex_none().px(px(9.)).pl(px(31.)).pt(px(9.)).pb(px(7.));
+    let heading = heading.text_size(px(13.)).line_height(px(13.)).font_weight(FontWeight::SEMIBOLD);
+    heading.text_color(cx.theme().muted_foreground).child(text)
+}
+
+/// The line between two groups of rows in a menu.
+pub fn menu_line(cx: &App) -> Div {
+    div().flex_none().my(px(5.)).mx(px(4.)).h(px(1.)).bg(cx.theme().border)
 }
 
 /// Gives a button with corners of `FILLED_RADIUS` the look of those in questions and in the empty

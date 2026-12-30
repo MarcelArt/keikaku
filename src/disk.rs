@@ -79,7 +79,8 @@ pub fn look_again(path: &Path, known: Option<&str>) -> Outside {
     }
 }
 
-fn not_read(error: io::Error) -> String {
+/// Why a file could not be read.
+pub fn not_read(error: io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => "There is no such file.".into(),
         io::ErrorKind::PermissionDenied => "You are not allowed to read this file.".into(),
@@ -105,13 +106,18 @@ pub fn save(path: &Path, text: &str) -> Result<(), String> {
     if permissions.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err("This file is read-only.".into());
     }
-    replace(&target, text, permissions).map_err(|error| match error.kind() {
+    replace(&target, text, permissions).map_err(not_written)
+}
+
+/// Why a file could not be written into its folder.
+pub fn not_written(error: io::Error) -> String {
+    match error.kind() {
         io::ErrorKind::NotFound => "The folder no longer exists.".into(),
         io::ErrorKind::PermissionDenied => "You are not allowed to write in this folder.".into(),
         io::ErrorKind::ReadOnlyFilesystem => "This folder is read-only.".into(),
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "There is no space left.".into(),
         _ => error.to_string(),
-    })
+    }
 }
 
 /// Writes a file beside `target` and moves it there once it is complete. If anything fails, that

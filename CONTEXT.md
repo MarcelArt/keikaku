@@ -111,8 +111,11 @@ _Avoid_: Appearance, variant
 A theme that ships with the app and cannot be edited. The one called Keikaku is the **default theme**, which is in use until the user chooses another.
 
 **Custom theme**:
-A theme the user owns as a file and can edit.
+A theme the user owns as a file in the themes folder and can edit. While its file has a mistake, the last version that could be used stays in use.
 _Avoid_: User theme
+
+**Themes folder**:
+Where the custom themes are, inside the app's config folder. The Theme menu opens it.
 
 **Named colour**:
 A colour chosen by name, such as `blue`. Each variant decides its exact shade, unlike a hex colour, which never changes.

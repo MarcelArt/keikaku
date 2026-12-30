@@ -1,8 +1,20 @@
 # 17 · Custom themes
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [16](16-built-in-themes.md)
+
+## Result
+
+The Theme menu offers the custom themes below the built-in ones, and saving a theme file changes the running app. On Linux, the real app was checked in a virtual desktop with the example from `docs/custom-themes.md`: a changed `accent`, a mistake, its repair and the deleted file each showed within a second. The mouse does not work there, so "Duplicate this theme" and "Open themes folder" are covered by UI tests only, and that the system then opens the file is untested.
+
+- The list scrolls through both groups. The custom one has the heading "Custom themes", which the spec does not name.
+- A broken theme has the mark in place of its samples, as in [`states.html`](../../design/states.html). One that could never be read since the start appears under the name of its file and cannot be chosen.
+- Custom themes are in the alphabetical order of their files without the ending, so `night.json` comes before `night (copy).json` and keeps its name. Hidden files are left out, because macOS and some editors put their own there.
+- The name of the theme in the settings is kept if a file has a mistake when the app starts, because the theme may be in there. The app says so, and goes back to the theme once the file is repaired.
+- If a file gets another name on disk, its theme stays in use. It only counts as gone if no file has a theme with this name.
+- A theme needs a name that is not empty. Explanations now start with the line, such as `Line 9: unknown field`, like those for code.
+- A file that is a symbolic link is read, but changes where it leads to are not noticed until something changes in the folder itself. The guide says so.
 
 ## Goal
 

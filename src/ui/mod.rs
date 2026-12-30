@@ -25,7 +25,7 @@ mod theme_menu;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, ops::RangeInclusive, path::PathBuf, rc::Rc};
+use std::{borrow::Cow, fs, ops::RangeInclusive, path::PathBuf, rc::Rc};
 
 use gpui_kit::component::{ActiveTheme as _, input::ShowCompletions};
 use gpui_kit::prelude::*;
@@ -36,8 +36,9 @@ use gpui_kit::{
 };
 
 use crate::{
+    disk,
     settings::Settings,
-    theme::{self, Theme},
+    theme::{Catalogue, Theme},
     watch::Watch,
 };
 use look::Look;
@@ -77,8 +78,13 @@ const FONTS: [&[u8]; 7] = [
 pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
     let first_start = !Settings::exist(&folder);
-    cx.set_global(Config { settings: Settings::load(&folder), folder, first_start });
-    cx.set_global(Themes(theme::built_in()));
+    let config = Config { settings: Settings::load(&folder), folder, first_start };
+    // It has to be there to be watched.
+    if let Err(error) = fs::create_dir_all(config.themes()) {
+        eprintln!("Could not create {}: {error}", config.themes().display());
+    }
+    cx.set_global(Catalogue::load(&config.themes()));
+    cx.set_global(config);
     question::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
     cx.bind_keys([
@@ -129,6 +135,11 @@ struct Config {
 impl Global for Config {}
 
 impl Config {
+    /// The folder with the custom themes.
+    fn themes(&self) -> PathBuf {
+        self.folder.join("themes")
+    }
+
     /// Changes the settings and saves them.
     fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         change(&mut cx.global_mut::<Self>().settings);
@@ -144,15 +155,7 @@ impl Config {
 }
 
 /// The themes that the menu offers, in its order.
-struct Themes(Vec<Rc<Theme>>);
-
-impl Global for Themes {}
-
-impl Themes {
-    fn find(&self, name: &str) -> Option<Rc<Theme>> {
-        self.0.iter().find(|theme| theme.name == name).cloned()
-    }
-}
+impl Global for Catalogue {}
 
 /// The view that fills the window.
 pub struct Shell {
@@ -180,13 +183,20 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let notifications = cx.new(|_| Notifications::default());
         let Settings { theme: name, mode, .. } = cx.global::<Config>().settings.clone();
-        let theme = cx.global::<Themes>().find(&name).unwrap_or_else(|| {
+        let theme = cx.global::<Catalogue>().find(&name).unwrap_or_else(|| {
             let theme = Rc::new(Theme::default());
+            let broken = cx.global::<Catalogue>().custom.iter().filter(|custom| custom.theme.is_none());
+            let broken = broken.map(|custom| disk::name(&custom.path)).collect::<Vec<_>>();
             let title = format!("Could not find the theme \"{name}\"");
-            let reason = "The default theme is in use instead.".into();
+            let mut reason = "The default theme is in use instead.".to_string();
+            if broken.is_empty() {
+                // So that the next start does not say it again.
+                Config::change(cx, |settings| settings.theme = theme.name.clone());
+            } else {
+                // It may be in one of these. `reload_themes` goes back to it once it can be read.
+                reason += &format!(" There is a mistake in {}.", tabs::listed(&broken));
+            }
             notifications.update(cx, |notifications, cx| notifications.failed(title, reason, cx));
-            // So that the next start does not say it again.
-            Config::change(cx, |settings| settings.theme = theme.name.clone());
             theme
         });
         Look::set(theme, mode, window.appearance(), cx);
