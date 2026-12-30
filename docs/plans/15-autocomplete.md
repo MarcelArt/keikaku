@@ -1,8 +1,19 @@
 # 15 · Autocomplete
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [09](09-code-editor.md)
+
+## Result
+
+The code editor suggests everything in the table below. Checked by eye against `design/states.html` in the light variant on Linux. In the file with 300 entities, working out the suggestions takes 0.7 ms per letter, on top of the 2 ms from step 09.
+
+- A complete word never opens the menu, even if other suggestions contain it. Otherwise Enter would not start a new line after `int`, which `bigint` contains, or after `team` if there is also a `team_members`.
+- The brackets of a relationship suggest only `color`, because the parser accepts nothing else there.
+- `Ctrl+Space` runs `ShowCompletions` on every platform. The kit binds no key to it, and Cmd+Space belongs to macOS.
+- Deleting does not open the menu, so `is_completion_trigger` also refuses an empty text.
+- The kit would paint the matching letters in blue, which the design does not allow, so nothing marks them.
+- The kit draws the menu's panel and sets the kind in the code's font, so both differ slightly from `design/states.html`.
 
 ## Goal
 

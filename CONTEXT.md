@@ -26,6 +26,10 @@ _Avoid_: Diagram type
 The text a diagram is drawn from. It is the only source of what the diagram contains.
 _Avoid_: Source, script, markup
 
+**Suggestion**:
+Something that fits where the cursor is in the code, such as the name of an entity. The editor offers it in a menu while the user types.
+_Avoid_: Completion, proposal, hint
+
 **Placement**:
 Where a diagram sits on the canvas. The user moves a diagram as a whole.
 _Avoid_: Layout, offset

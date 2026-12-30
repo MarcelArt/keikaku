@@ -11,13 +11,19 @@ use crate::{
 
 const ENTITY_SETTINGS: [&str; 6] = ["icon", "color", "colorMode", "textSize", "styleMode", "typeface"];
 const RELATIONSHIP_SETTINGS: [&str; 1] = ["color"];
-const KEYWORDS: [&str; 7] = ["title", "notation", "colorMode", "textSize", "styleMode", "typeface", "legend"];
+pub(super) const KEYWORDS: [&str; 7] =
+    ["title", "notation", "colorMode", "textSize", "styleMode", "typeface", "legend"];
 
 /// The message for every mistake that has none of its own.
 const NOT_A_STATEMENT: &str = "This line is not an entity, a relationship or a setting.";
 
 /// Reads the code of a diagram. It never fails: what makes no sense ends up in `Erd::problems`.
 pub fn parse(code: &str) -> Erd {
+    parse_at(code, code.len()).0
+}
+
+/// Reads the code of a diagram, and finds the last brace before `cursor`.
+pub(super) fn parse_at(code: &str, cursor: usize) -> (Erd, LastBrace) {
     let mut parser = Parser {
         line: Line { code, at: 0, end: 0 },
         comment: 0..0,
@@ -26,6 +32,8 @@ pub fn parse(code: &str) -> Erd {
         colour_mode: ColourMode::default(),
         text_size: TextSize::default(),
         named_attributes: Vec::new(),
+        cursor,
+        last_brace: LastBrace::default(),
     };
     if parser.advance() && parser.line.rest().eq_ignore_ascii_case(diagram_kind::ERD) {
         let kind = parser.line.take(diagram_kind::ERD.len());
@@ -34,7 +42,17 @@ pub fn parse(code: &str) -> Erd {
     while parser.advance() {
         parser.statement();
     }
-    parser.finish()
+    let last_brace = parser.last_brace;
+    (parser.finish(), last_brace)
+}
+
+/// The last place where a block opens or closes. By default there is none.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LastBrace {
+    /// Where the code after it starts.
+    pub end: usize,
+    /// Whether that code is in a block.
+    pub opens: bool,
 }
 
 struct Parser<'a> {
@@ -50,6 +68,9 @@ struct Parser<'a> {
     /// The attributes that each relationship names. `finish` looks them up, because the
     /// declaration of an entity may follow its relationships.
     named_attributes: Vec<[Option<Span>; 2]>,
+    cursor: usize,
+    /// Of those before `cursor`.
+    last_brace: LastBrace,
 }
 
 impl<'a> Parser<'a> {
@@ -97,17 +118,9 @@ impl<'a> Parser<'a> {
 
     /// Reads a line such as `title Billing`. `false` if the line does not start with a keyword.
     fn keyword(&mut self) -> bool {
-        let word = self.line.word();
-        let Some(keyword) = KEYWORDS.into_iter().find(|keyword| keyword.eq_ignore_ascii_case(word)) else {
-            return false;
-        };
-        let after = &self.line.rest()[word.len()..];
+        let Some(keyword) = self.line.keyword() else { return false };
         let legend = keyword == "legend";
-        // `title.id` is an attribute of an entity called `title`.
-        if !(after.is_empty() || after.starts_with(char::is_whitespace) || legend && after.starts_with(['[', '{'])) {
-            return false;
-        }
-        let span = self.line.take(word.len());
+        let span = self.line.take(keyword.len());
         let start = span.start;
         self.token(span, Token::Keyword);
         self.line.skip_spaces();
@@ -334,13 +347,16 @@ impl<'a> Parser<'a> {
     /// If there is no closing brace, returns the opening one and stops before the next statement.
     fn block(&mut self, mut read: impl FnMut(&mut Self, Line<'a>)) -> Result<(), Span> {
         let brace = self.line.take(1);
+        self.brace(brace.end, true);
         let first_line = self.line.end;
         while self.advance() {
             if self.line.rest().starts_with('}') {
-                self.line.take(1);
+                let brace = self.line.take(1);
+                self.brace(brace.end, false);
                 return Ok(());
             }
             if self.line.end != first_line && self.line.starts_statement() {
+                self.brace(self.line.at, false);
                 break;
             }
             // Notes may contain braces, as in `default '{}'`.
@@ -359,6 +375,13 @@ impl<'a> Parser<'a> {
             read(self, Line { at: span.start, end: span.end, ..self.line });
         }
         Err(brace)
+    }
+
+    /// Notes that a block opens or closes at `end`.
+    fn brace(&mut self, end: usize, opens: bool) {
+        if end <= self.cursor {
+            self.last_brace = LastBrace { end, opens };
+        }
     }
 
     /// Reports a statement that makes no sense from `start` on, and reads over the rest of it: the
@@ -463,36 +486,36 @@ struct Settings {
 }
 
 /// One side of a relationship: names with their quotes.
-struct Side {
+pub(super) struct Side {
     entity: Span,
     attribute: Option<Span>,
 }
 
 /// One line without its comment, read from left to right. Copy it to look ahead.
 #[derive(Clone, Copy)]
-struct Line<'a> {
-    code: &'a str,
-    at: usize,
-    end: usize,
+pub(super) struct Line<'a> {
+    pub code: &'a str,
+    pub at: usize,
+    pub end: usize,
 }
 
 impl<'a> Line<'a> {
-    fn rest(&self) -> &'a str {
+    pub fn rest(&self) -> &'a str {
         &self.code[self.at..self.end]
     }
 
-    fn take(&mut self, len: usize) -> Span {
+    pub fn take(&mut self, len: usize) -> Span {
         let start = self.at;
         self.at += len;
         start..self.at
     }
 
-    fn skip_spaces(&mut self) {
+    pub fn skip_spaces(&mut self) {
         self.at = self.end - self.rest().trim_start().len();
     }
 
     /// How far it is to the first place outside quotes where `stop` accepts the rest, or to the end.
-    fn until(&self, mut stop: impl FnMut(&str) -> bool) -> usize {
+    pub fn until(&self, mut stop: impl FnMut(&str) -> bool) -> usize {
         let rest = self.rest();
         let mut at = 0;
         while let Some(next) = rest[at..].chars().next() {
@@ -506,15 +529,25 @@ impl<'a> Line<'a> {
     }
 
     /// The letters that could be a name without quotes. May be empty.
-    fn word(&self) -> &'a str {
+    pub fn word(&self) -> &'a str {
         let rest = self.rest();
         // Only ASCII has characters with a meaning of their own.
         let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || !c.is_ascii();
         &rest[..rest.find(|c: char| !in_name(c) || c.is_whitespace()).unwrap_or(rest.len())]
     }
 
+    /// The keyword that the line starts with, in the spelling of `KEYWORDS`.
+    pub fn keyword(&self) -> Option<&'static str> {
+        let word = self.word();
+        let keyword = KEYWORDS.into_iter().find(|keyword| keyword.eq_ignore_ascii_case(word))?;
+        let after = &self.rest()[word.len()..];
+        // `title.id` is an attribute of an entity called `title`.
+        let ends = after.is_empty() || after.starts_with(char::is_whitespace);
+        (ends || keyword == "legend" && after.starts_with(['[', '{'])).then_some(keyword)
+    }
+
     /// A name with its quotes, if it has any.
-    fn name(&mut self) -> Option<Span> {
+    pub fn name(&mut self) -> Option<Span> {
         let len = quoted(self.rest()).unwrap_or(self.word().len());
         let name = &self.rest()[..len];
         let valid = !unquoted(name).trim().is_empty() && !name.starts_with('-');
@@ -522,7 +555,7 @@ impl<'a> Line<'a> {
     }
 
     /// `users` or `users.teamId`.
-    fn side(&mut self) -> Option<Side> {
+    pub fn side(&mut self) -> Option<Side> {
         self.skip_spaces();
         let entity = self.name()?;
         let mut ahead = *self;
@@ -538,7 +571,7 @@ impl<'a> Line<'a> {
         Some(Side { entity, attribute })
     }
 
-    fn operator(&mut self) -> Option<(Cardinality, Span)> {
+    pub fn operator(&mut self) -> Option<(Cardinality, Span)> {
         self.skip_spaces();
         let rest = self.rest();
         // Names may contain `-`, so it needs a space on both sides.

@@ -507,6 +507,27 @@ fn drawn(shell: &Entity<Shell>, diagram: usize, cx: &App) -> Vec<String> {
     diagram.drawn.entities.iter().map(|entity| entity.name.clone()).collect()
 }
 
+/// Types `text` at the end of the first diagram's code, and shows the suggestions for it.
+fn type_and_wait(text: &str, window: AnyWindowHandle, shell: &Entity<Shell>, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| type_at_end(text, shell, 0, window, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Presses `key`, and waits for everything that follows from it.
+fn press_and_wait(key: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.press(key, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// What the menu in the first diagram's code suggests, or nothing if it is closed.
+fn suggested(shell: &Entity<Shell>, cx: &App) -> Vec<String> {
+    let editor = editor(shell, 0, cx).read(cx);
+    let menu = editor.completion_menu_state();
+    menu.items.iter().filter(|_| menu.open).map(|item| item.label.clone()).collect()
+}
+
 /// Presses and releases the left button without moving the pointer.
 fn click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     window.pointer_down(at, MouseButton::Left, cx);
@@ -745,6 +766,129 @@ async fn each_diagram_keeps_its_history(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(drawn(&shell, 0, cx), ["users", "teams", "members"]));
+}
+
+#[gpui_kit::test]
+async fn enter_accepts_a_suggestion(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    let code = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).diagrams[0].code(cx));
+    type_and_wait("users > t", window, &shell, cx);
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), ["teams"]));
+    press_and_wait("enter", window, cx);
+    assert_eq!(code(cx), "users {}\nteams {}\nusers > teams");
+    // The word is complete now, so the same key starts a new line.
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), [""; 0]));
+    press_and_wait("enter", window, cx);
+    assert_eq!(code(cx), "users {}\nteams {}\nusers > teams\n");
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[0].drawn.relationships.len(), 1));
+
+    // The arrow keys choose another one, and the Tab key accepts it as well.
+    type_and_wait("colorMode ", window, &shell, cx);
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), ["pastel", "bold", "outline"]));
+    press_and_wait("down", window, cx);
+    press_and_wait("tab", window, cx);
+    assert_eq!(code(cx), "users {}\nteams {}\nusers > teams\ncolorMode bold");
+}
+
+#[gpui_kit::test]
+async fn suggests_what_fits_everywhere(cx: &mut TestAppContext) {
+    let code = "users {\n    id uuid pk\n    email citext\n}\nteams {}\n";
+    for (typed, expected) in [
+        ("te", &["teams", "textSize"][..]),
+        ("users > ", &["users", "teams"]),
+        ("users <> t", &["teams"]),
+        ("users - t", &["teams"]),
+        ("users.", &["id", "email"]),
+        ("teams.id < users.e", &["email"]),
+        ("notation c", &["crows-foot", "chen"]),
+        ("colorMode b", &["bold"]),
+        ("textSize l", &["large", "small"]),
+        // The editor adds the closing brackets by itself.
+        ("roles { id u", &["uuid"]),
+        ("roles { id cit", &["citext"]),
+        ("roles { id uuid p", &["pk"]),
+        ("roles { id uuid pk ", &["pk", "fk", "unique", "not null"]),
+        ("roles [color: red, ", &["icon", "colorMode", "textSize"]),
+        ("roles [color: b", &["blue"]),
+        ("users > teams: [color: pi", &["pink"]),
+        ("roles [icon: database-z", &["database-zap"]),
+        ("// us", &[]),
+        ("users > \"us", &[]),
+        ("roles { na", &[]),
+    ] {
+        let (window, shell) = open_file(with_code(code), Settings::default(), cx).await;
+        type_and_wait(typed, window, &shell, cx);
+        cx.update(|cx| assert_eq!(suggested(&shell, cx), expected, "{typed:?}"));
+    }
+}
+
+#[gpui_kit::test]
+async fn enter_starts_a_new_line_after_a_complete_word(cx: &mut TestAppContext) {
+    for line in ["users", "users > team", "notation chen", "roles { id int", "roles { id uuid not null"] {
+        let before = "users {}\nteam {}\nteam_members {}\n";
+        let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+        type_and_wait(line, window, &shell, cx);
+        press_and_wait("enter", window, cx);
+        let code = cx.update(|cx| file(&shell, cx).diagrams[0].code(cx));
+        let rest = code.strip_prefix(&format!("{before}{line}\n"));
+        assert!(rest.is_some_and(|rest| rest.trim_matches([' ', '\n', '}']).is_empty()), "{code:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn escape_closes_the_suggestions(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(window.try_find("completion-menu").is_some(), !suggested(&shell, cx).is_empty());
+            suggested(&shell, cx)
+        })
+        .unwrap()
+    };
+    type_and_wait("users > t", window, &shell, cx);
+    assert_eq!(shown(cx), ["teams"]);
+    press_and_wait("escape", window, cx);
+    assert_eq!(shown(cx), [""; 0]);
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[0].code(cx), "users {}\nteams {}\nusers > t"));
+
+    // Deleting opens nothing, but the shortcut does.
+    press_and_wait("backspace", window, cx);
+    assert_eq!(shown(cx), [""; 0]);
+    press_and_wait("ctrl-space", window, cx);
+    assert_eq!(shown(cx), ["users", "teams"]);
+}
+
+#[gpui_kit::test]
+async fn suggestions_match_the_spec(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    type_and_wait("users > ", window, &shell, cx);
+    cx.update_window(window, |_, window, cx| {
+        let menu = window.within("completion-menu");
+        let rows = [0_usize, 1].map(|row| menu.find(row));
+        assert_eq!(rows.each_ref().map(|row| row.label()), [Some("users"), Some("teams")]);
+        assert!(rows.iter().all(|row| row.bounds().size.height == px(26.)));
+        // The one that Enter accepts is filled.
+        let (chosen, soft) = (rows[0].bounds(), cx.theme().accent);
+        let filled = window.painted_quads().into_iter().filter(|quad| quad.background == soft.into());
+        let scale = window.scale_factor();
+        assert!(filled.map(|quad| quad.bounds.map(|length| px(length.as_f32() / scale))).any(|quad| quad == chosen));
+        // No colour marks the letters that match.
+        let editor = editor(&shell, 0, cx);
+        let (state, item) = (editor.read(cx), &editor.read(cx).completion_menu_state().items[0]);
+        assert!(state.lsp().completion_highlighter()("us", item).is_empty());
+        window.within("completion-menu").click(1_usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(file(&shell, cx).diagrams[0].code(cx), "users {}\nteams {}\nusers > teams"));
+}
+
+#[gpui_kit::test]
+async fn other_kinds_have_no_suggestions(cx: &mut TestAppContext) {
+    let code = "flow-chart\nusers {}\nteams {}\n";
+    let (window, shell) = open_file(with_code(code), Settings::default(), cx).await;
+    type_and_wait("users > t", window, &shell, cx);
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), [""; 0]));
 }
 
 /// Passes everything on to the real highlighter, and notes the colours that the kit receives.

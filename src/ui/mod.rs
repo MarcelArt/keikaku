@@ -21,7 +21,7 @@ mod tests;
 use std::{borrow::Cow, ops::RangeInclusive, path::PathBuf, rc::Rc};
 
 use gpui_kit::base::Button;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, input::ShowCompletions};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FontWeight, Global, KeyBinding,
@@ -71,6 +71,8 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
         KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
         KeyBinding::new(keys!("1"), canvas::ShowAll, on_canvas),
+        // Not with `keys!`, because Cmd+Space belongs to macOS.
+        KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
     ]);
 }
 

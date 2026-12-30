@@ -1,5 +1,6 @@
 //! Entity relationship diagrams: what a diagram's code says, without how it looks.
 
+pub mod complete;
 mod parse;
 
 pub use parse::{parse, unquoted};

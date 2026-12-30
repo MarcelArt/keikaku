@@ -1,5 +1,5 @@
-//! The code of a diagram, as the code panel shows it: an editor with coloured names and underlined
-//! mistakes, and the first mistake below it.
+//! The code of a diagram, as the code panel shows it: an editor with coloured names, underlined
+//! mistakes and suggestions, and the first mistake below it.
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
@@ -7,12 +7,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     highlighter::{Diagnostic, DiagnosticSeverity},
     input::{
-        Editor, EditorState, FoldRange, GutterStyle, HighlightStyleResolver, InputEdit, InputHighlighter,
-        LineDecoration, LineDecorationProvider, Rope, RopeExt as _, TabSize,
+        CompletionProvider, Editor, EditorState, FoldRange, GutterStyle, HighlightStyleResolver, InputEdit,
+        InputHighlighter, LineDecoration, LineDecorationProvider, Rope, RopeExt as _, TabSize,
     },
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, HighlightStyle, Hsla, SharedString, WeakEntity, Window, div, px, relative};
+use gpui_kit::{App, Context, Entity, HighlightStyle, Hsla, SharedString, Task, WeakEntity, Window, div, px, relative};
+use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use super::{
     button,
@@ -20,12 +21,16 @@ use super::{
     open_file::{self, OpenFile},
 };
 use crate::{
+    diagram_kind::DiagramKind,
     erd::{self, Problem, Span, Token},
     theme::Palette,
 };
 
 /// The name under which the kit asks for a highlighter.
 const LANGUAGE: &str = "erd";
+
+/// The kit's key context for editors.
+pub const CONTEXT: &str = "Input && mode == editor";
 
 /// The height of a line of code.
 const LINE: f32 = 20.;
@@ -52,6 +57,10 @@ pub fn new_editor(code: &str, file: WeakEntity<OpenFile>, window: &mut Window, c
             .default_value(code.to_string());
         state.set_highlighter_factory(Rc::new(|_| Some(Box::new(Highlighter::default()))), cx);
         state.create_line_decorations_collection(Rc::new(SelectedLine(file)), cx);
+        let lsp = state.lsp_mut();
+        lsp.completion_provider = Some(Rc::new(Suggest));
+        // The kit would paint the letters that match in blue.
+        lsp.set_completion_highlighter(Rc::new(|_, _| Vec::new()));
         state
     })
 }
@@ -158,6 +167,42 @@ impl LineDecorationProvider for SelectedLine {
         let line = self.0.upgrade().and_then(|file| file.read(cx).selected_line(cx));
         // The kit's name for `soft`.
         line.map(|line| LineDecoration::new(line).with_background(cx.theme().accent)).into_iter().collect()
+    }
+}
+
+/// Fills the kit's menu with suggestions.
+struct Suggest;
+
+impl CompletionProvider for Suggest {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: CompletionContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<anyhow::Result<CompletionResponse>> {
+        let code = text.to_string();
+        if DiagramKind::of(&code) != DiagramKind::Erd {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
+        let found = erd::complete::suggest(&code, offset);
+        let range = lsp_types::Range {
+            start: text.offset_to_position(found.range.start),
+            end: text.offset_to_position(found.range.end),
+        };
+        let items = found.items.into_iter().map(|item| CompletionItem {
+            label: item.text.clone(),
+            detail: Some(item.detail.into()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: item.text })),
+            ..Default::default()
+        });
+        Task::ready(Ok(CompletionResponse::Array(items.collect())))
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        // Deleting is a change to no text at all, and opens nothing.
+        !new_text.is_empty() && new_text.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | ' '))
     }
 }
 
