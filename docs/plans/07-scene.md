@@ -1,6 +1,6 @@
 # 07 · Scene
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [03](03-theme-core.md), [04](04-erd-parser.md), [06](06-layout-and-routing.md) · Used by: [08](08-canvas.md), [18](18-export.md)
 
@@ -32,8 +32,9 @@ pub enum Font { Text, TextSemiBold, TextBold, Mono }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
+    /// The border lies inside `bounds`.
     Box { bounds: Bounds<f32>, radius: f32, fill: Option<Hex>, border: Option<(Hex, f32)>, dashed: bool },
-    /// The corners between the points are rounded by `radius`.
+    /// The corners between the points are rounded by `radius`, which always fits between them.
     Line { points: Vec<Point<f32>>, radius: f32, colour: Hex, width: f32 },
     /// `at` is the left end of the baseline.
     Text { at: Point<f32>, text: String, font: Font, size: f32, colour: Hex },
@@ -89,6 +90,11 @@ Each line comes from `route`, called with the "one" side from `layout::pairs` fi
 | Many | Three prongs that open towards the box | `N`; for many-to-many, `N` and `M` |
 
 `route` returns the corners in order, so the first two and the last two points give the direction of each end. Eraser does not document what its Chen notation draws. These labels are our choice.
+
+Two cases that the spec leaves open:
+
+- A relationship from a row to the same row, such as `users > users`, starts 8 units above the row's middle and ends 8 below it. Otherwise the loop would have no height.
+- Chen labels are `text`. If the relationship has a colour, they go through `Hex::readable` like names, on `background`.
 
 ### 5. Title
 

@@ -10,8 +10,9 @@ mod erd;
 mod kei;
 #[cfg_attr(not(test), expect(dead_code, reason = "step 08 uses it"))]
 mod layout;
-#[cfg_attr(not(test), expect(dead_code, reason = "step 07 uses it"))]
 mod route;
+#[cfg_attr(not(test), expect(dead_code, reason = "step 08 uses it"))]
+mod scene;
 mod settings;
 mod theme;
 mod ui;

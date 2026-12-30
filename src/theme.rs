@@ -30,7 +30,6 @@ pub struct Palette {
 }
 
 impl Palette {
-    #[cfg_attr(not(test), expect(dead_code, reason = "step 14 uses it"))]
     pub fn named(&self, colour: NamedColour) -> Hex {
         match colour {
             NamedColour::Red => self.red,
@@ -46,7 +45,6 @@ impl Palette {
     }
 
     /// The shade of a colour from a diagram's code. Only named colours depend on the palette.
-    #[cfg_attr(not(test), expect(dead_code, reason = "step 07 uses it"))]
     pub fn resolve(&self, colour: Colour) -> Hex {
         match colour {
             Colour::Named(name) => self.named(name),
