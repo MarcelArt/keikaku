@@ -599,7 +599,7 @@ fn quoted(text: &str) -> Option<usize> {
 }
 
 /// `text` without the quotes around it, if they belong together.
-fn unquoted(text: &str) -> &str {
+pub fn unquoted(text: &str) -> &str {
     if quoted(text) == Some(text.len()) { &text[1..text.len() - 1] } else { text }
 }
 

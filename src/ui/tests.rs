@@ -1,21 +1,32 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+};
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope},
+};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, InputEvent as _, Modifiers, MouseButton, PinchEvent,
-    Pixels, Point, ScrollDelta, TestAppContext, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Focusable as _, Global, HighlightStyle, Hsla,
+    InputEvent as _, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta, SharedString, TestAppContext,
+    Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
 };
 use tempfile::TempDir;
 
 use super::{
     Config, Quit, Shell,
     camera::Camera,
+    code_editor::{self, Highlighter},
     free_area,
     look::{Look, hsla},
     open_file::OpenFile,
 };
 use crate::{
+    colour::NamedColour,
     kei::{self, KeiFile},
     scene::Shape,
     settings::Settings,
@@ -197,9 +208,28 @@ async fn menu_works_without_a_mouse(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[gpui_kit::test]
+async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n???\n"), Settings::default(), cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let editor = editor(&shell, 0, cx);
+        window.press("tab", cx);
+        assert_eq!(window.find("mode").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("problem").focused(), Some(true));
+        window.press("tab", cx);
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        window.press("tab", cx);
+        assert_eq!(file(&shell, cx).diagrams[0].code(cx), "    users {}\n???\n");
+        window.press("shift-tab", cx);
+        assert_eq!(file(&shell, cx).diagrams[0].code(cx), "users {}\n???\n");
+    })
+    .unwrap();
+}
+
 /// A point where the example has nothing but the canvas, as long as the camera has not moved.
-fn empty(window: &Window) -> Point<Pixels> {
-    let free = free_area(window);
+fn empty(window: &Window, cx: &App) -> Point<Pixels> {
+    let free = free_area(window, cx);
     point(free.right() - 2., free.top() + 2.).map(px)
 }
 
@@ -214,8 +244,8 @@ fn assert_close(a: Point<f32>, b: Point<f32>) {
 }
 
 /// Every frame and every name has to be inside the free area.
-fn assert_all_in_view(file: &OpenFile, window: &Window) {
-    let free = free_area(window);
+fn assert_all_in_view(file: &OpenFile, window: &Window, cx: &App) {
+    let free = free_area(window, cx);
     for diagram in &file.diagrams {
         for area in [diagram.frame(), file.name_area(diagram)] {
             let (start, end) = (file.camera.to_screen(area.origin), file.camera.to_screen(area.bottom_right()));
@@ -234,7 +264,7 @@ async fn shows_all_diagrams(cx: &mut TestAppContext) {
         let placements = file.diagrams.iter().map(|diagram| (diagram.name.as_str(), diagram.placement));
         assert_eq!(placements.collect::<Vec<_>>(), [("Accounts", point(0., 0.)), ("Billing", point(0., 440.))]);
         assert!(file.diagrams.iter().all(|diagram| diagram.scene.entities.len() == 3));
-        assert_all_in_view(file, window);
+        assert_all_in_view(file, window, cx);
         assert!(!file.diagrams[0].frame().intersects(&file.name_area(&file.diagrams[1])));
         assert_eq!(file.selected, Some(file.diagrams[0].id));
     })
@@ -253,7 +283,7 @@ async fn stays_in_view_until_the_camera_moves(cx: &mut TestAppContext) {
     let smaller = resize(900., cx);
     assert!(smaller.zoom < opened.zoom);
     let scrolled = cx.update_window(window, |_, window, cx| {
-        assert_all_in_view(file(&shell, cx), window);
+        assert_all_in_view(file(&shell, cx), window, cx);
         window.scroll("canvas", ScrollDelta::Pixels(point(px(0.), px(10.))), cx);
         file(&shell, cx).camera
     });
@@ -326,7 +356,7 @@ async fn shortcuts_zoom_around_the_middle(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let middle = free_area(window).center();
+        let middle = free_area(window, cx).center();
         let opened = file(&shell, cx).camera;
         for (keys, zoom) in
             [(keys!("="), opened.zoom * 1.25), (keys!("-"), opened.zoom), (keys!("-"), opened.zoom / 1.25)]
@@ -350,7 +380,7 @@ async fn dragging_the_empty_canvas_pans(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let (before, start) = (file(&shell, cx).camera, empty(window));
+        let (before, start) = (file(&shell, cx).camera, empty(window, cx));
         window.pointer_down(start, MouseButton::Left, cx);
         window.pointer_move(start + point(px(-40.), px(25.)), Some(MouseButton::Left), cx);
         // On over the code panel, which does not end the drag.
@@ -448,9 +478,442 @@ async fn unknown_kinds_are_kept(cx: &mut TestAppContext) {
             _ => None,
         });
         assert_eq!(texts.collect::<Vec<_>>(), ["Flow charts are not supported yet"]);
-        assert_eq!(diagram.code, code);
+        assert_eq!(diagram.code(cx), code);
     })
     .unwrap();
+}
+
+/// A file with a single diagram.
+fn with_code(code: &str) -> KeiFile {
+    KeiFile { diagrams: vec![kei::Diagram { name: "First".into(), code: code.into(), ..Default::default() }] }
+}
+
+fn editor(shell: &Entity<Shell>, diagram: usize, cx: &App) -> Entity<EditorState> {
+    file(shell, cx).diagrams[diagram].editor.clone()
+}
+
+/// Types `text` at the end of a diagram's code. The diagram has to be selected.
+fn type_at_end(text: &str, shell: &Entity<Shell>, diagram: usize, window: &mut Window, cx: &mut App) {
+    let editor = editor(shell, diagram, cx);
+    code_editor::jump(&editor, editor.read(cx).text().len(), window, cx);
+    window.input(text, cx);
+}
+
+/// The names of the entities that are on the canvas.
+fn drawn(shell: &Entity<Shell>, diagram: usize, cx: &App) -> Vec<String> {
+    let diagram = &file(shell, cx).diagrams[diagram];
+    assert_eq!(diagram.drawn.entities.len(), diagram.scene.entities.len());
+    assert_eq!(diagram.positions, diagram.scene.entities.iter().map(|bounds| bounds.origin).collect::<Vec<_>>());
+    diagram.drawn.entities.iter().map(|entity| entity.name.clone()).collect()
+}
+
+/// Presses and releases the left button without moving the pointer.
+fn click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// The line under the cursor, and the column of the cursor in it.
+fn cursor(editor: &Entity<EditorState>, cx: &App) -> (String, u32) {
+    let state = editor.read(cx);
+    let position = state.cursor_position();
+    (state.value().lines().nth(position.line as usize).unwrap_or_default().into(), position.character)
+}
+
+/// Whether the line with the cursor is on screen.
+fn shows_cursor(editor: &Entity<EditorState>, cx: &App) -> bool {
+    let state = editor.read(cx);
+    let line = state.row_bounds(state.cursor_position().line as usize);
+    let shown = state.input_bounds();
+    line.is_some_and(|line| line.top() >= shown.top() && line.bottom() <= shown.bottom())
+}
+
+#[gpui_kit::test]
+async fn typing_redraws(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n"), Settings::default(), cx).await;
+    cx.update_window(window, |_, window, cx| type_at_end("teams {}", &shell, 0, window, cx)).unwrap();
+    cx.run_until_parked();
+    let positions = cx.update(|cx| {
+        assert_eq!(file(&shell, cx).diagrams[0].code(cx), "users {}\nteams {}");
+        assert_eq!(drawn(&shell, 0, cx), ["users", "teams"]);
+        file(&shell, cx).diagrams[0].positions.clone()
+    });
+
+    // A colour moves nothing, so it needs no new layout and appears at once.
+    cx.update_window(window, |_, window, cx| {
+        window.press("left", cx);
+        window.press("left", cx);
+        window.input("[color: red] ", cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let (file, red) = (file(&shell, cx), cx.global::<Look>().palette.red);
+        assert_eq!(file.diagrams[0].code(cx), "users {}\nteams [color: red] {}");
+        let bordered = |shape: &Shape| {
+            let faint = cx.global::<Look>().palette.panel.mix(red, 0.52);
+            matches!(shape, Shape::Box { border: Some((colour, _)), .. } if *colour == faint)
+        };
+        assert!(file.diagrams[0].scene.shapes.iter().any(bordered));
+        assert_eq!(file.diagrams[0].positions, positions);
+    });
+
+    // Deleting, undoing and pasting are changes like any other.
+    let after = |keys: &[&str], cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| keys.iter().for_each(|key| window.press(key, cx))).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| drawn(&shell, 0, cx))
+    };
+    assert_eq!(after(&[keys!("a"), keys!("x")], cx), [""; 0]);
+    assert_eq!(after(&[keys!("z")], cx), ["users", "teams"]);
+    assert_eq!(after(&["backspace"], cx), [""; 0]);
+    assert_eq!(after(&[keys!("v")], cx), ["users", "teams"]);
+}
+
+#[gpui_kit::test]
+async fn a_mistake_keeps_the_drawing(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let before = cx.update(|cx| drawn(&shell, 0, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("problem").is_none());
+        type_at_end("???", &shell, 0, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor(&shell, 0, cx).read(cx).diagnostics().unwrap().len(), 1);
+        assert_eq!(drawn(&shell, 0, cx), before);
+        let red = hsla(cx.global::<Look>().palette.red);
+        let underlined = window.painted_underlines();
+        assert!(!underlined.is_empty() && underlined.iter().all(|line| line.color == red && line.wavy.as_bool()));
+
+        // The row at the bottom names the mistake, and leads to it.
+        let row = window.find("problem");
+        let label = "Line 22: This line is not an entity, a relationship or a setting.";
+        assert_eq!(row.label(), Some(label));
+        assert_eq!(row.bounds().size.height, px(30.));
+        code_editor::jump(&editor(&shell, 0, cx), 0, window, cx);
+        window.click("problem", cx);
+        assert_eq!(cursor(&editor(&shell, 0, cx), cx), ("???".into(), 0));
+        window.input("// ", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("problem").is_none());
+        assert_eq!(window.painted_underlines().len(), 0);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn every_mistake_explains_itself(cx: &mut TestAppContext) {
+    let mistakes = [
+        ("users {}", "There is already an entity called \"users\"."),
+        ("_a_ {}\n_a_ {}", "There is already an entity called \"_a_\"."),
+        ("plans [color: bleu]", "\"bleu\" is not a colour. Use a name such as blue, or a code such as #1e66f5."),
+        ("users > teams [color: red]", "Add a colon before the brackets."),
+        ("items [colour: red]", "Unknown setting \"colour\". Did you mean \"color\"?"),
+        ("???", "This line is not an entity, a relationship or a setting."),
+        ("games {", "This entity needs a closing }."),
+    ];
+    let code = mistakes.iter().map(|(code, _)| format!("{code}\n")).collect::<String>();
+    let (window, shell) = open_file(with_code(&format!("users {{}}\n{code}")), Settings::default(), cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let editor = editor(&shell, 0, cx);
+        let spans = file(&shell, cx).diagrams[0].erd.problems.iter().map(|problem| problem.span.clone());
+        let spans = spans.collect::<Vec<_>>();
+        assert_eq!(spans.len(), mistakes.len());
+        for (span, (_, message)) in spans.into_iter().zip(mistakes) {
+            let at = editor.read(cx).range_to_bounds(&span).unwrap().center();
+            window.pointer_move(at, None, cx);
+            let shown = editor.read(cx).diagnostic_popover().expect(message);
+            assert_eq!(shown.message, code_editor::literal(message));
+            assert_eq!(shown.range, span);
+
+            window.render_frame(cx);
+            let (panel, palette) = (window.find("hover-popover-content").bounds(), &cx.global::<Look>().palette);
+            let (fill, border) = (hsla(palette.panel), hsla(palette.border));
+            let mut quads = window.painted_quads();
+            quads.retain(|quad| quad.bounds.map(|length| px(length.as_f32() / window.scale_factor())) == panel);
+            assert!(quads.iter().any(|quad| quad.background == fill.into()), "{message}");
+            assert!(quads.iter().any(|quad| quad.border_color == border), "{message}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn click_jumps_to_code(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let selected = |cx: &App| {
+            let file = file(&shell, cx);
+            (file.selected.unwrap().0, file.selected_entity.clone(), file.selected_line(cx))
+        };
+        for (diagram, entity, line, code) in [
+            (0, "teams", 8, "teams [icon: users, color: green] {"),
+            (1, "invoices", 7, "invoices [icon: receipt, color: orange] {"),
+        ] {
+            click(entity_at(file(&shell, cx), diagram, 1), window, cx);
+            assert_eq!(selected(cx), (diagram as u64, Some(entity.into()), Some(line)));
+            let editor = editor(&shell, diagram, cx);
+            assert_eq!(cursor(&editor, cx), (code.into(), 0));
+            assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            assert!(shows_cursor(&editor, cx));
+
+            // Only the selected entity has an outline, and only its line is filled.
+            let Some(Shape::Box { bounds, radius, border, .. }) = file(&shell, cx).outline(cx) else { panic!() };
+            assert_eq!(bounds, file(&shell, cx).diagrams[diagram].scene.entities[1].dilate(4.));
+            assert_eq!((radius, border), (13., Some((cx.global::<Look>().palette.accent, 2.))));
+            let line = editor.read(cx).row_bounds(line).unwrap();
+            let (code, soft) = (window.find("code").bounds(), cx.theme().accent);
+            let filled = window.painted_quads().into_iter().filter(|quad| quad.background == soft.into());
+            let filled = filled.map(|quad| quad.bounds.map(|length| length.as_f32() / window.scale_factor()));
+            let filled = filled.filter(|quad| code.contains(&quad.center().map(px))).collect::<Vec<_>>();
+            // The kit fills the part with the line's number apart from the rest.
+            let [rest, number] = filled[..] else { panic!("{filled:?}") };
+            // All the way between the panel's borders, which are 1 px wide.
+            let filled = rest.union(&number).map(px);
+            assert_eq!((filled.left(), filled.right()), (code.left() + px(1.), code.right() - px(1.)));
+            assert_eq!((filled.top(), filled.size.height), (line.top(), px(20.)));
+        }
+
+        // Between the entities there is only the diagram.
+        let diagram = &file(&shell, cx).diagrams[1];
+        let corner = file(&shell, cx).camera.to_screen(diagram.frame().origin + point(6., 6.)).map(px);
+        click(corner, window, cx);
+        assert_eq!(selected(cx), (1, None, None));
+        assert_eq!(file(&shell, cx).outline(cx), None);
+
+        // A drag is not a click.
+        let start = entity_at(file(&shell, cx), 1, 0);
+        window.drag(start, start + point(px(5.), px(0.)), cx);
+        assert_eq!(selected(cx), (1, None, None));
+        window.drag(start, start + point(px(3.), px(0.)), cx);
+        assert_eq!(selected(cx), (1, Some("customers".into()), Some(2)));
+        // Pressing another diagram leaves no entity of the same name selected there.
+        window.pointer_down(entity_at(file(&shell, cx), 0, 0), MouseButton::Left, cx);
+        assert_eq!(selected(cx), (0, None, None));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn jumps_far_into_code_that_was_never_shown(cx: &mut TestAppContext) {
+    let long = (0..200).map(|i| format!("entity_{i} {{\n  id uuid pk\n}}\n")).collect::<String>();
+    let diagram =
+        |name: &str, code: String, placement| kei::Diagram { name: name.into(), code, placement, manual: None };
+    // The last entity is named by a relationship only.
+    let second = diagram("Second", format!("{long}entity_0 > \"last one\"\n"), point(0., 400.));
+    let content = KeiFile { diagrams: vec![diagram("First", "users {}\n".into(), point(0., 0.)), second] };
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(drawn(&shell, 1, cx)[200], "last one");
+        window.pointer_move(entity_at(file(&shell, cx), 1, 200), None, cx);
+        click(entity_at(file(&shell, cx), 1, 200), window, cx);
+        let editor = editor(&shell, 1, cx);
+        assert_eq!(cursor(&editor, cx), ("entity_0 > \"last one\"".into(), 11));
+        assert!(shows_cursor(&editor, cx));
+        click(entity_at(file(&shell, cx), 1, 0), window, cx);
+        assert_eq!(cursor(&editor, cx), ("entity_0 {".into(), 0));
+        assert!(shows_cursor(&editor, cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn each_diagram_keeps_its_history(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let codes = |cx: &App| [0, 1].map(|diagram| file(&shell, cx).diagrams[diagram].code(cx));
+    cx.update_window(window, |_, window, cx| {
+        let before = codes(cx);
+        type_at_end("plans {}", &shell, 0, window, cx);
+        assert_eq!(codes(cx), [before[0].clone() + "plans {}", before[1].clone()]);
+        click(entity_at(file(&shell, cx), 1, 0), window, cx);
+        window.press(keys!("z"), cx);
+        assert_eq!(codes(cx)[1], before[1]);
+        click(entity_at(file(&shell, cx), 0, 0), window, cx);
+        // Typing may count as several steps, but it is all there is to undo.
+        (0..8).for_each(|_| window.press(keys!("z"), cx));
+        assert_eq!(codes(cx), before);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(drawn(&shell, 0, cx), ["users", "teams", "members"]));
+}
+
+/// Passes everything on to the real highlighter, and notes the colours that the kit receives.
+struct Spy {
+    highlighter: Highlighter,
+    code: String,
+    seen: Rc<RefCell<BTreeMap<String, Option<Hsla>>>>,
+}
+
+impl InputHighlighter for Spy {
+    fn language(&self) -> SharedString {
+        self.highlighter.language()
+    }
+
+    fn update(
+        &mut self,
+        edit: Option<InputEdit>,
+        text: &Rope,
+        folding: bool,
+        window: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        self.code = text.to_string();
+        self.highlighter.update(edit, text, folding, window, cx);
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let styles = self.highlighter.styles(range, resolver);
+        let seen = styles.iter().map(|(run, style)| (self.code[run.clone()].to_string(), style.color));
+        self.seen.borrow_mut().extend(seen);
+        styles
+    }
+
+    fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
+        self.highlighter.fold_ranges(text)
+    }
+}
+
+#[gpui_kit::test]
+async fn names_wear_their_colour(cx: &mut TestAppContext) {
+    let settings = Settings { mode: Mode::Light, ..Settings::default() };
+    let (window, shell) = open_file(with_code("users [color: blue] {}\nteams {}\n"), settings, cx).await;
+    let seen = Rc::new(RefCell::new(BTreeMap::new()));
+    let theme = Theme::default();
+    cx.update(|cx| {
+        let spy = {
+            let seen = seen.clone();
+            move || Spy { highlighter: Highlighter::default(), code: String::new(), seen: seen.clone() }
+        };
+        editor(&shell, 0, cx)
+            .update(cx, |state, cx| state.set_highlighter_factory(Rc::new(move |_| Some(Box::new(spy()))), cx));
+    });
+    for (mode, palette, share) in [("Light", theme.light.unwrap(), 0.45), ("Dark", theme.dark.unwrap(), 0.12)] {
+        cx.update_window(window, |_, window, cx| {
+            window.click("mode", cx);
+            window.click(mode, cx);
+        })
+        .unwrap();
+        seen.borrow_mut().clear();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+        let blue = palette.named(NamedColour::Blue).readable(share, palette.text, palette.panel);
+        assert_eq!(seen.borrow().get("users"), Some(&Some(hsla(blue))), "{mode}");
+        assert_eq!(seen.borrow().get("teams"), Some(&Some(hsla(palette.text))), "{mode}");
+    }
+}
+
+#[gpui_kit::test]
+async fn width_is_remembered(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let camera = file(&shell, cx).camera;
+        let free = free_area(window, cx);
+        let drag = |by: f32, window: &mut Window, cx: &mut App| {
+            let start = window.find("code-edge").bounds().center();
+            window.drag(start, start + point(px(by), px(0.)), cx);
+            window.render_frame(cx);
+            assert_eq!(saved(cx).code_width, window.find("code").bounds().size.width.as_f32());
+            // Moving on after the drag has ended changes nothing.
+            window.pointer_move(start, None, cx);
+            saved(cx).code_width
+        };
+        assert_eq!(drag(100., window, cx), 512.);
+        assert_eq!(free_area(window, cx).left(), free.left() + 100.);
+        assert_eq!(free_area(window, cx).right(), free.right());
+        assert_eq!(drag(600., window, cx), 720.);
+        assert_eq!(drag(-700., window, cx), 300.);
+        assert_eq!(file(&shell, cx).camera, camera);
+
+        // Nothing is saved before the button is released.
+        let start = window.find("code-edge").bounds().center();
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(start + point(px(50.), px(0.)), Some(MouseButton::Left), cx);
+        assert_eq!((window.find("code").bounds().size.width, saved(cx).code_width), (px(350.), 300.));
+        window.pointer_up(start + point(px(50.), px(0.)), MouseButton::Left, cx);
+        assert_eq!(saved(cx).code_width, 350.);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn starts_with_the_saved_width(cx: &mut TestAppContext) {
+    let (window, shell) = open_with(Settings { code_width: 5000., ..Settings::default() }, cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("code").bounds().size.width, px(720.));
+        assert_all_in_view(file(&shell, cx), window, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn late_layouts_are_dropped(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n"), Settings::default(), cx).await;
+    let replace = |code: &str, window: &mut Window, cx: &mut App| {
+        editor(&shell, 0, cx).update(cx, |state, cx| state.replace_all(code.to_string(), window, cx));
+    };
+    let change = |codes: &[&str], cx: &mut TestAppContext| {
+        for code in codes {
+            cx.update_window(window, |_, window, cx| replace(code, window, cx)).unwrap();
+        }
+        // The canvas goes on showing what it did, even in other colours.
+        cx.update_window(window, |_, window, cx| {
+            let before = drawn(&shell, 0, cx);
+            let mode = if cx.theme().is_dark() { Mode::Light } else { Mode::Dark };
+            Look::set(Rc::new(Theme::default()), mode, WindowAppearance::Light, cx);
+            window.render_frame(cx);
+            assert_eq!(drawn(&shell, 0, cx), before);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| drawn(&shell, 0, cx))
+    };
+    assert_eq!(change(&["users {}\nteams {}\n", "plans {}\nusers {}\nteams {}\n"], cx), ["plans", "users", "teams"]);
+    assert_eq!(change(&["a > b\n", "b {}\n"], cx), ["b"]);
+    // The second change returns to what is on the canvas, so there is nothing to wait for.
+    assert_eq!(change(&["a > b\nc > b\n", "b {} // again\n"], cx), ["b"]);
+    assert_eq!(change(&["flow-chart\n", "teams {}\n"], cx), ["teams"]);
+}
+
+#[gpui_kit::test]
+async fn another_kind_can_be_typed(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\n"), Settings::default(), cx).await;
+    let texts = |code: &str, cx: &mut TestAppContext| {
+        let editor = cx.update(|cx| editor(&shell, 0, cx));
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |state, cx| state.replace_all(code.to_string(), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let shapes = &file(&shell, cx).diagrams[0].scene.shapes;
+            let texts = shapes.iter().filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(texts("flow-chart\n???\n", cx), ["Flow charts are not supported yet"]);
+    assert_eq!(texts("sequence-diagram\n???\n", cx), ["Sequence diagrams are not supported yet"]);
+    assert_eq!(texts("", cx), [""; 0]);
+    assert_eq!(texts("flow-chart", cx), ["Flow charts are not supported yet"]);
+    cx.update(|cx| assert!(file(&shell, cx).diagrams[0].erd.problems.is_empty()));
+    assert_eq!(texts("teams\n", cx), ["teams"]);
 }
 
 /// Writes `target/large.kei`, for looking at how fast the canvas is: 3 diagrams with 100 entities

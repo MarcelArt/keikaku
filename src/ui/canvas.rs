@@ -1,4 +1,4 @@
-//! The canvas: paints the diagrams of a file, and pans, zooms and selects.
+//! The canvas: paints the diagrams of a file, pans, zooms, selects, and jumps to the code.
 
 use std::{rc::Rc, sync::LazyLock, time::Instant};
 
@@ -33,6 +33,9 @@ const FRAME_RADIUS: f32 = 18.;
 const FRAME_BORDER: f32 = 1.5;
 const SELECTED_FRAME_BORDER: f32 = 2.;
 
+/// How many pixels the pointer may move between pressing and releasing a button in a click.
+const CLICK: f32 = 4.;
+
 /// Text that would be smaller, in pixels, is left out.
 const SMALLEST_TEXT: f32 = 3.;
 /// Text grows in steps of 2% while zooming. GPUI draws every letter anew for each size, and keeps
@@ -47,6 +50,8 @@ pub struct Canvas {
     focus: FocusHandle,
     /// The drag that pans, if there is one.
     pan: Option<Pan>,
+    /// The click on a diagram, until the button is released or the pointer has moved too far.
+    click: Option<Click>,
     /// Whether the Space key is held, so that a drag pans wherever it starts.
     space: bool,
     _subscriptions: [Subscription; 3],
@@ -56,6 +61,13 @@ struct Pan {
     button: MouseButton,
     /// Where the pointer was last.
     pointer: Point<f32>,
+}
+
+struct Click {
+    /// Where the button was pressed.
+    pointer: Point<f32>,
+    /// The name of the entity there, or `None` for the rest of a diagram.
+    entity: Option<String>,
 }
 
 impl Canvas {
@@ -74,7 +86,7 @@ impl Canvas {
         ];
         // The shortcuts work from the start.
         focus.focus(window, cx);
-        Self { file, focus, pan: None, space: false, _subscriptions: subscriptions }
+        Self { file, focus, pan: None, click: None, space: false, _subscriptions: subscriptions }
     }
 
     fn move_camera(&self, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
@@ -87,32 +99,42 @@ impl Canvas {
 
     fn show_all(&self, window: &Window, cx: &mut Context<Self>) {
         self.file.update(cx, |file, cx| {
-            file.fit(free_area(window));
+            file.fit(free_area(window, cx));
             cx.notify();
         });
     }
 
     /// Zooms around the middle of the free area.
     fn zoom(&self, window: &Window, cx: &mut Context<Self>, zoom: impl FnOnce(f32) -> f32) {
-        let middle = free_area(window).center();
+        let middle = free_area(window, cx).center();
         self.move_camera(cx, |camera| camera.zoom_to(middle, zoom(camera.zoom)));
     }
 
     fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let pointer = event.position.map(Pixels::as_f32);
-        let file = self.file.read(cx);
-        match hit(file, file.camera.to_canvas(pointer)) {
-            Hit::Entity(diagram, _) | Hit::Diagram(diagram) if event.button == MouseButton::Left && !self.space => {
-                self.file.update(cx, |file, cx| {
-                    file.selected = Some(diagram);
-                    cx.notify();
-                });
+        let (file, clicks) = (self.file.read(cx), event.button == MouseButton::Left && !self.space);
+        let (diagram, entity) = match hit(file, file.camera.to_canvas(pointer)) {
+            Hit::Entity(diagram, entity) if clicks => (diagram, Some(entity)),
+            Hit::Diagram(diagram) if clicks => (diagram, None),
+            _ => {
+                self.pan = Some(Pan { button: event.button, pointer });
+                return;
             }
-            _ => self.pan = Some(Pan { button: event.button, pointer }),
-        }
+        };
+        let entity = self.file.update(cx, |file, cx| {
+            file.select(diagram);
+            cx.notify();
+            // By name, because the drawing may change before the button is released.
+            Some(file.selected_diagram()?.drawn.entities[entity?].name.clone())
+        });
+        self.click = Some(Click { pointer, entity });
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.click.take_if(|click| {
+            let by = event.position.map(Pixels::as_f32) - click.pointer;
+            event.pressed_button != Some(MouseButton::Left) || by.x.hypot(by.y) >= CLICK
+        });
         let Some(pan) = &mut self.pan else { return };
         // The button may have been released where the window did not notice.
         if event.pressed_button != Some(pan.button) {
@@ -124,8 +146,19 @@ impl Canvas {
         self.move_camera(cx, |camera| Camera { pan: camera.pan + by, ..camera });
     }
 
-    fn release(&mut self, event: &MouseUpEvent) {
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.pan.take_if(|pan| pan.button == event.button);
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(click) = self.click.take() else { return };
+        self.file.update(cx, |file, cx| {
+            match click.entity {
+                Some(entity) => file.select_entity(&entity, window, cx),
+                None => file.selected_entity = None,
+            }
+            cx.notify();
+        });
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,17 +223,22 @@ fn drawing(file: &OpenFile, view: Entity<Canvas>, cx: &App) -> impl IntoElement 
             font: if selected { Font::TextBold } else { Font::TextSemiBold },
             colour: if selected { theme.foreground } else { theme.muted_foreground },
         };
+        let outline = if selected { file.outline(cx) } else { None };
         // The drawing has its own origin, which is the diagram's placement.
         let camera = Camera { pan: camera.to_screen(diagram.placement), ..camera };
-        (frame, diagram.scene.clone(), camera)
+        (frame, diagram.scene.clone(), outline, camera)
     });
-    let diagrams = diagrams.collect::<Vec<(Frame, Rc<Scene>, Camera)>>();
+    let diagrams = diagrams.collect::<Vec<(Frame, Rc<Scene>, Option<Shape>, Camera)>>();
 
     let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
         let start = Instant::now();
-        for (frame, scene, drawing) in diagrams {
+        for (frame, scene, outline, drawing) in diagrams {
             Painter::new(camera, bounds, window, cx).frame(&frame);
-            Painter::new(drawing, bounds, window, cx).scene(&scene);
+            let mut painter = Painter::new(drawing, bounds, window, cx);
+            painter.scene(&scene);
+            if let Some(outline) = outline {
+                painter.shape(&outline);
+            }
         }
         if *TIMINGS {
             eprintln!("Painted in {:.2} ms at {:.0}%", start.elapsed().as_secs_f64() * 1000., camera.zoom * 100.);
@@ -214,9 +252,9 @@ fn drawing(file: &OpenFile, view: Entity<Canvas>, cx: &App) -> impl IntoElement 
                 }
             }
         });
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
-                view.update(cx, |canvas, _| canvas.release(event));
+                view.update(cx, |canvas, cx| canvas.release(event, window, cx));
             }
         });
     };
@@ -377,7 +415,7 @@ fn towards(from: Point<f32>, to: Point<f32>, distance: f32) -> Point<f32> {
 /// What is under the pointer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
-    /// An entity, by its index in `Erd::entities`.
+    /// An entity, by its index in `OpenDiagram::drawn`.
     Entity(DiagramId, usize),
     /// A diagram's frame or name, or anything inside the frame that is not an entity.
     Diagram(DiagramId),
@@ -401,14 +439,17 @@ pub fn hit(file: &OpenFile, at: Point<f32>) -> Hit {
 mod tests {
     use std::rc::Rc;
 
-    use gpui_kit::{Point, point};
+    use gpui_kit::{AppContext as _, Empty, Entity, Point, TestAppContext, WindowAppearance, point};
 
     use super::{Hit, hit, layers, text_zoom, towards};
     use crate::{
         kei::{Diagram, KeiFile, Positions},
         scene::{Font, Measure, Shape},
-        theme::Theme,
-        ui::open_file::{DiagramId, OpenFile},
+        theme::{Mode, Theme},
+        ui::{
+            look::Look,
+            open_file::{DiagramId, OpenFile},
+        },
     };
 
     /// Every letter is half as wide as the text is high.
@@ -426,16 +467,26 @@ mod tests {
         Diagram { name: name.into(), code: "aa {}\nbb {}\n".into(), placement, manual: Some(manual) }
     }
 
-    fn open(diagrams: Vec<Diagram>) -> OpenFile {
-        let palette = Theme::default().light.unwrap();
-        OpenFile::new("test.kei".into(), None, KeiFile { diagrams }, &palette, Rc::new(Letters))
+    /// The file with `diagrams`. Its editors need a window, but nothing here is on screen.
+    fn open(diagrams: Vec<Diagram>, cx: &mut TestAppContext) -> Entity<OpenFile> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Look::set(Rc::new(Theme::default()), Mode::Light, WindowAppearance::Light, cx);
+        });
+        let window = cx.add_window(|_, _| Empty);
+        window
+            .update(cx, |_, window, cx| {
+                let (name, file) = ("test.kei".into(), KeiFile { diagrams });
+                cx.new(|cx| OpenFile::new(name, None, file, Rc::new(Letters), window, cx))
+            })
+            .unwrap()
     }
 
-    #[test]
-    fn hits_entities_frames_and_names() {
+    #[gpui_kit::test]
+    fn hits_entities_frames_and_names(cx: &mut TestAppContext) {
         let (first, second) = (DiagramId(0), DiagramId(1));
-        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(1000., 500.))]);
-        assert_eq!(file.selected, Some(first));
+        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(1000., 500.))], cx);
+        cx.update(|cx| assert_eq!(file.read(cx).selected, Some(first)));
         for (at, expected) in [
             (point(20., 20.), Hit::Entity(first, 0)),
             (point(120., 20.), Hit::Entity(first, 1)),
@@ -453,19 +504,23 @@ mod tests {
             (point(-16., -46.), Hit::Nothing),
             (point(500., 250.), Hit::Nothing),
         ] {
-            assert_eq!(hit(&file, at), expected, "{at:?}");
+            cx.update(|cx| assert_eq!(hit(file.read(cx), at), expected, "{at:?}"));
         }
-        assert_eq!(hit(&open(vec![]), point(0., 0.)), Hit::Nothing);
+        let empty = open(vec![], cx);
+        cx.update(|cx| assert_eq!(hit(empty.read(cx), point(0., 0.)), Hit::Nothing));
     }
 
-    #[test]
-    fn the_later_diagram_is_on_top() {
+    #[gpui_kit::test]
+    fn the_later_diagram_is_on_top(cx: &mut TestAppContext) {
         let (first, second) = (DiagramId(0), DiagramId(1));
-        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(60., 0.))]);
-        // Here the first has `bb`, but the second has nothing except its frame.
-        assert_eq!(hit(&file, point(110., 20.)), Hit::Diagram(second));
-        assert_eq!(hit(&file, point(80., 20.)), Hit::Entity(second, 0));
-        assert_eq!(hit(&file, point(20., 20.)), Hit::Entity(first, 0));
+        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(60., 0.))], cx);
+        cx.update(|cx| {
+            let file = file.read(cx);
+            // Here the first has `bb`, but the second has nothing except its frame.
+            assert_eq!(hit(file, point(110., 20.)), Hit::Diagram(second));
+            assert_eq!(hit(file, point(80., 20.)), Hit::Entity(second, 0));
+            assert_eq!(hit(file, point(20., 20.)), Hit::Entity(first, 0));
+        });
     }
 
     #[test]
@@ -478,11 +533,12 @@ mod tests {
         assert_eq!(text_zoom(0.7 * 1.25 * 1.25 / 1.25 / 1.25), text_zoom(0.7));
     }
 
-    #[test]
-    fn layers_keep_the_painting_order() {
+    #[gpui_kit::test]
+    fn layers_keep_the_painting_order(cx: &mut TestAppContext) {
         let code = "title Billing\nusers [icon: user, color: red, colorMode: bold] {\n  id uuid pk\n}\nteams {}\nusers > teams\n";
-        let file = open(vec![Diagram { name: "First".into(), code: code.into(), ..Default::default() }]);
-        let shapes = &file.diagrams[0].scene.shapes;
+        let file = open(vec![Diagram { name: "First".into(), code: code.into(), ..Default::default() }], cx);
+        let scene = cx.update(|cx| file.read(cx).diagrams[0].scene.clone());
+        let shapes = &scene.shapes;
         let layers = layers(shapes).collect::<Vec<_>>();
         // The lines, `users`, and `teams` together with the title.
         assert_eq!(layers.iter().map(|shapes| shapes.len()).collect::<Vec<_>>(), [3, 8, 3]);

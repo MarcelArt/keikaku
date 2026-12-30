@@ -13,17 +13,19 @@ use crate::theme::Mode;
 const FILE: &str = "settings.json";
 
 /// Fields that a file lacks get their default, so files from older versions keep loading.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// The name of the theme in use.
     pub theme: String,
     pub mode: Mode,
+    /// The width of the code panel in pixels.
+    pub code_width: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Keikaku".into(), mode: Mode::default() }
+        Self { theme: "Keikaku".into(), mode: Mode::default(), code_width: 412. }
     }
 }
 
@@ -59,7 +61,7 @@ mod tests {
     fn survives_a_round_trip() {
         let parent = tempfile::tempdir().unwrap();
         let folder = parent.path().join("new");
-        let settings = Settings { theme: "Gruvbox".into(), mode: Mode::Dark };
+        let settings = Settings { theme: "Gruvbox".into(), mode: Mode::Dark, code_width: 512.5 };
         settings.save(&folder).unwrap();
         assert_eq!(Settings::load(&folder), settings);
     }

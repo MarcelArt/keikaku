@@ -131,6 +131,9 @@ fn kit_config(palette: &Palette, dark: bool) -> Rc<ThemeConfig> {
             "editor.line_number": muted,
             "editor.active_line_number": muted,
             "error": red,
+            // The small panel with the message of a mistake.
+            "error.background": panel,
+            "error.border": border,
             "syntax": {
                 "type": strong,
                 "property": plain,

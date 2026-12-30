@@ -1,8 +1,18 @@
 # 09 · Code editor
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [08](08-canvas.md) · Used by: [10](10-tabs-and-saving.md), [14](14-entity-colours.md), [15](15-autocomplete.md)
+
+## Result
+
+Typing redraws the diagram, mistakes are underlined, and a click on an entity jumps to its code. Checked by eye against the mock-up in both variants on Linux. In the file with 300 entities, one letter costs 2 ms before the frame is painted, and the editor adds 0.6 ms to every frame.
+
+- `gpui-kit` now has its feature `tree-sitter`. Without it, the panel with a mistake's message has no background, because the kit ignores the theme's colours for mistakes. It adds four small crates, two of them in C.
+- `OpenDiagram` has `drawn` besides `erd`: what the scene shows until the new positions arrive.
+- The kit sets the size and padding of the panel with the message, so they differ slightly from `design/states.html`.
+- The kit's search panel (`keys!("f")` in the code) works, but the spec does not describe it, and its look was not adjusted.
+- From 1,000 lines on, the column with the line numbers is wider than 45 px.
 
 ## Goal
 

@@ -24,7 +24,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 06 | ✅ Done | [Layout and routing](06-layout-and-routing.md) | Entities are arranged without overlap and lines find their way, in tests | 04 |
 | 07 | ✅ Done | [Scene](07-scene.md) | A diagram becomes a list of shapes: entities, icons, titles and both notations | 03, 04, 06 |
 | 08 | ✅ Done | [Canvas](08-canvas.md) | A file's diagrams appear together on one canvas that pans and zooms | 05, 07 |
-| 09 | To do | [Code editor](09-code-editor.md) | Typing redraws the diagram; mistakes are underlined; clicking an entity jumps to its code | 08 |
+| 09 | ✅ Done | [Code editor](09-code-editor.md) | Typing redraws the diagram; mistakes are underlined; clicking an entity jumps to its code | 08 |
 | 10 | To do | [Tabs and saving](10-tabs-and-saving.md) | Open, save and close several files, anywhere on disk | 09 |
 | 11 | To do | [Session and outside changes](11-session-and-outside-changes.md) | Recent files, last session's tabs, opening from the command line, reload when a file changes | 10 |
 | 12 | To do | [Arranging by hand](12-arranging.md) | Drag entities and whole diagrams, undo it, reset it, find it again after saving | 10 |

@@ -46,6 +46,10 @@ const LABEL_RISE: f32 = 6.;
 /// The height of the loop from a row back to the same row.
 const LOOP: f32 = 16.;
 
+/// The outline of the selected entity, and how far it stands outside the border.
+const OUTLINE: f32 = 2.;
+const OUTLINE_SPACE: f32 = 2.;
+
 const TITLE: f32 = 18.;
 /// Between the title and the topmost entity.
 const TITLE_SPACE: f32 = 16.;
@@ -133,6 +137,29 @@ pub fn notice(text: &str, palette: &Palette, measure: &dyn Measure) -> Scene {
     drawing.finish(Vec::new())
 }
 
+/// The outline around the selected entity, which stands at `bounds`. It is not part of the scene,
+/// so that it never appears in an export.
+pub fn outline(entity: &erd::Entity, bounds: Bounds<f32>, palette: &Palette) -> Shape {
+    let scale = scale(entity.text_size);
+    let outside = OUTLINE_SPACE + OUTLINE;
+    Shape::Box {
+        bounds: bounds.dilate(outside * scale),
+        radius: (RADIUS + outside) * scale,
+        fill: None,
+        border: Some((palette.accent, OUTLINE * scale)),
+        dashed: false,
+    }
+}
+
+/// What an entity's text size multiplies all of its measures by.
+fn scale(text_size: TextSize) -> f32 {
+    match text_size {
+        TextSize::Small => 1.,
+        TextSize::Medium => 1.25,
+        TextSize::Large => 1.5,
+    }
+}
+
 /// The baseline of text whose capitals have their middle at the height `middle`.
 fn baseline(middle: f32, size: f32) -> f32 {
     middle + HALF_CAPITAL * size
@@ -151,11 +178,7 @@ struct Metrics {
 
 impl Metrics {
     fn of(entity: &erd::Entity, measure: &dyn Measure) -> Metrics {
-        let scale = match entity.text_size {
-            TextSize::Small => 1.,
-            TextSize::Medium => 1.25,
-            TextSize::Large => 1.5,
-        };
+        let scale = scale(entity.text_size);
         let icon = entity.icon.clone().filter(|name| is_icon(name));
         let icon_width = if icon.is_some() { ICON + ICON_SPACE } else { 0. };
         let header = icon_width * scale + measure.width(&entity.name, Font::TextBold, NAME * scale);
@@ -389,7 +412,7 @@ impl Drawing<'_> {
 mod tests {
     use gpui_kit::{Bounds, Point, Size, bounds, point, size};
 
-    use super::{Font, Measure, Scene, Shape, build, notice, sizes};
+    use super::{Font, Measure, Scene, Shape, build, notice, outline, sizes};
     use crate::{
         colour::Hex,
         erd::{self, Erd},
@@ -791,5 +814,22 @@ mod tests {
         assert_eq!((font, size, colour), (Font::Text, 14., palette.muted));
         assert_eq!(at.x + Letters.width(text, font, size) / 2., scene.bounds.center().x);
         assert_inside(extent(&scene.shapes[1]), scene.bounds);
+    }
+
+    #[test]
+    fn the_outline_grows_with_the_entity() {
+        let erd = erd::parse("small {}\nlarge [textSize: large] {}\n");
+        let at = bounds(point(10., 20.), size(100., 60.));
+        for (entity, scale) in erd.entities.iter().zip([1., 1.5]) {
+            let expected = Shape::Box {
+                // 2 wide and 2 away from the entity.
+                bounds: at.dilate(4. * scale),
+                radius: 13. * scale,
+                fill: None,
+                border: Some((palette().accent, 2. * scale)),
+                dashed: false,
+            };
+            assert_eq!(outline(entity, at, &palette()), expected);
+        }
     }
 }

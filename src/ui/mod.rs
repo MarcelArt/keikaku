@@ -10,6 +10,7 @@ macro_rules! keys {
 
 mod camera;
 mod canvas;
+mod code_editor;
 mod look;
 mod open_file;
 mod theme_menu;
@@ -17,14 +18,15 @@ mod theme_menu;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, path::PathBuf, rc::Rc};
+use std::{borrow::Cow, ops::RangeInclusive, path::PathBuf, rc::Rc};
 
 use gpui_kit::base::Button;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, BoxShadow, Context, Div, Entity, FontWeight, Global, KeyBinding, Pixels, Subscription,
-    TestSupportExt as _, Window, black, div, point, px,
+    App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FontWeight, Global, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Subscription, TestSupportExt as _, Window, black,
+    div, point, px,
 };
 
 use crate::{kei::KeiFile, settings::Settings, theme::Theme};
@@ -36,8 +38,14 @@ gpui_kit::actions!(keikaku, [Quit]);
 
 /// Between the panels and the window's edges.
 const EDGE: f32 = 12.;
-/// How wide the code panel is.
-const CODE_WIDTH: f32 = 412.;
+/// From the window's top to the code panel.
+const CODE_TOP: f32 = 62.;
+/// How wide the code panel can be.
+const CODE_WIDTHS: RangeInclusive<f32> = 300.0..=720.0;
+/// How wide the strip at the code panel's right edge is that can be dragged, and how much of it
+/// lies on the panel. The rest is outside, where it leaves the scrollbar alone.
+const HANDLE: f32 = 8.;
+const HANDLE_INSIDE: f32 = 2.;
 
 /// Every weight that `design/spec.md` uses.
 const FONTS: [&[u8]; 7] = [
@@ -77,8 +85,12 @@ impl Global for Config {}
 impl Config {
     /// Changes the settings and saves them.
     fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
-        let config = cx.global_mut::<Self>();
-        change(&mut config.settings);
+        change(&mut cx.global_mut::<Self>().settings);
+        Self::save(cx);
+    }
+
+    fn save(cx: &App) {
+        let config = cx.global::<Self>();
         if let Err(error) = config.settings.save(&config.folder) {
             eprintln!("{error:#}");
         }
@@ -88,8 +100,10 @@ impl Config {
 /// The view that fills the window.
 pub struct Shell {
     canvas: Entity<Canvas>,
-    /// Follows the system's change between light and dark for as long as it is kept.
-    _system: Subscription,
+    /// While the code panel's edge is dragged, how far it is to the right of the pointer.
+    resizing: Option<f32>,
+    /// They follow the file, and the system's change between light and dark.
+    _subscriptions: [Subscription; 2],
 }
 
 impl Shell {
@@ -108,7 +122,92 @@ impl Shell {
             Look::set(look.theme.clone(), look.mode, window.appearance(), cx);
         });
         let file = cx.new(|cx| OpenFile::open(name, path, file, window, cx));
-        Self { canvas: cx.new(|cx| Canvas::new(file, window, cx)), _system: system }
+        let subscriptions = [cx.observe(&file, |_, _, cx| cx.notify()), system];
+        let canvas = cx.new(|cx| Canvas::new(file, window, cx));
+        Self { canvas, resizing: None, _subscriptions: subscriptions }
+    }
+
+    /// The code of the selected diagram, or an empty panel if there is none.
+    fn code_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let diagram = self.canvas.read(cx).file.read(cx).selected_diagram();
+        let shown = diagram.map(|diagram| (diagram.editor.clone(), diagram.erd.problems.first().cloned()));
+        let content = shown.map(|(editor, problem)| code_editor::content(&editor, problem, window, cx));
+        floating(div(), cx)
+            .left(px(EDGE))
+            .top(px(CODE_TOP))
+            .bottom(px(EDGE))
+            .w(px(code_width(cx)))
+            .overflow_hidden()
+            .children(content)
+            .id("code")
+            .test_support()
+    }
+
+    /// The strip that changes the width of the code panel.
+    fn code_edge(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let edge = EDGE + code_width(cx);
+        let resizing = self.resizing.is_some();
+        let shell = cx.entity();
+        // The pointer leaves the strip while it is dragged, so the whole window is followed.
+        let follow = gpui_kit::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                if !resizing {
+                    return;
+                }
+                window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                window.on_mouse_event({
+                    let shell = shell.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            shell.update(cx, |shell, cx| shell.resize(event, cx));
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        shell.update(cx, |shell, cx| shell.stop_resizing(cx));
+                    }
+                });
+            },
+        );
+        div()
+            .absolute()
+            .occlude()
+            .left(px(edge - HANDLE_INSIDE))
+            .top(px(CODE_TOP))
+            .bottom(px(EDGE))
+            .w(px(HANDLE))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(follow)
+            .id("code-edge")
+            .test_support()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
+                    shell.resizing = Some(edge - event.position.x.as_f32());
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(offset) = self.resizing else { return };
+        // The button may have been released where the window did not notice.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.stop_resizing(cx);
+        }
+        let width = event.position.x.as_f32() + offset - EDGE;
+        // `stop_resizing` saves it.
+        cx.global_mut::<Config>().settings.code_width = width.clamp(*CODE_WIDTHS.start(), *CODE_WIDTHS.end());
+        cx.notify();
+    }
+
+    fn stop_resizing(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            Config::save(cx);
+            cx.notify();
+        }
     }
 }
 
@@ -122,23 +221,22 @@ impl Render for Shell {
             .text_size(px(14.))
             .text_color(theme.foreground)
             .child(self.canvas.clone())
-            .child(
-                floating(div(), cx)
-                    .left(px(EDGE))
-                    .top(px(62.))
-                    .bottom(px(EDGE))
-                    .w(px(CODE_WIDTH))
-                    .id("code")
-                    .test_support(),
-            )
             .child(theme_menu::panel(window, cx))
+            // Last, because the Tab key goes no further than the code, where it indents.
+            .child(self.code_panel(window, cx))
+            .child(self.code_edge(cx))
     }
 }
 
+/// The width of the code panel, whatever the settings file says.
+fn code_width(cx: &App) -> f32 {
+    cx.global::<Config>().settings.code_width.clamp(*CODE_WIDTHS.start(), *CODE_WIDTHS.end())
+}
+
 /// The part of the window that no panel covers.
-fn free_area(window: &Window) -> Bounds<f32> {
+fn free_area(window: &Window, cx: &App) -> Bounds<f32> {
     let window = window.viewport_size().map(Pixels::as_f32);
-    let start = point(EDGE + CODE_WIDTH + EDGE, 54.);
+    let start = point(EDGE + code_width(cx) + EDGE, 54.);
     Bounds::from_corners(start, point(window.width - EDGE, window.height - 58.))
 }
 

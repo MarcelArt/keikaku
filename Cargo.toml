@@ -8,7 +8,9 @@ rust-version = "1.98"
 anyhow = "1"
 dirs = "6"
 elkrs = "0.1.1"
-gpui-kit = "1.2.0"
+# Without `tree-sitter`, the kit ignores a theme's colours for mistakes, and shows their messages on
+# a panel without a background.
+gpui-kit = { version = "1.2.0", features = ["tree-sitter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

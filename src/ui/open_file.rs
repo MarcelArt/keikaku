@@ -1,11 +1,17 @@
-//! An open file: its diagrams, ready to paint, and how the user looks at them.
+//! An open file: its diagrams, ready to edit and to paint, and how the user looks at them.
 
 use std::{path::PathBuf, rc::Rc};
 
-use gpui_kit::{Bounds, Context, Point, Window, WindowTextSystem, point, px, size, transparent_black};
+use gpui_kit::component::input::{EditorState, InputEvent};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Bounds, Context, Entity, Point, Size, Subscription, Task, Window, WindowTextSystem, point, px, size,
+    transparent_black,
+};
 
 use super::{
     camera::Camera,
+    code_editor,
     look::{self, Look},
 };
 use crate::{
@@ -13,8 +19,7 @@ use crate::{
     erd::{self, Erd},
     kei::{self, KeiFile},
     layout,
-    scene::{self, Font, Measure, Scene},
-    theme::Palette,
+    scene::{self, Font, Measure, Scene, Shape},
 };
 
 /// Between a diagram's drawing and its frame.
@@ -33,6 +38,8 @@ pub struct OpenFile {
     /// In the order of the file. Later ones lie on top.
     pub diagrams: Vec<OpenDiagram>,
     pub selected: Option<DiagramId>,
+    /// The name of the selected entity, which belongs to the selected diagram.
+    pub selected_entity: Option<String>,
     /// Not saved.
     pub camera: Camera,
     /// Whether the camera shows everything, and has to go on doing so when the window's size changes.
@@ -47,14 +54,32 @@ pub struct DiagramId(pub u64);
 pub struct OpenDiagram {
     pub id: DiagramId,
     pub name: String,
-    pub code: String,
+    /// Its text is the diagram's code.
+    pub editor: Entity<EditorState>,
     pub placement: Point<f32>,
     /// `None` while the layout is automatic.
     pub manual: Option<kei::Positions>,
-    pub erd: Erd,
-    /// Where the entities are, in the order of `Erd::entities`.
+    /// What the code contains at this moment.
+    pub erd: Rc<Erd>,
+    /// What the scene shows. It is older than `erd` while a layout is on its way.
+    pub drawn: Rc<Erd>,
+    boxes: Boxes,
+    /// Where the entities are, in the order of `drawn`.
     pub positions: Vec<Point<f32>>,
     pub scene: Rc<Scene>,
+    /// Works out the layout for `erd`. A newer one replaces it, which stops it.
+    arranging: Option<Task<()>>,
+    /// Follows the changes of the code for as long as the diagram is open.
+    _changes: Subscription,
+}
+
+/// Everything in a diagram that its layout depends on.
+#[derive(Clone, PartialEq)]
+struct Boxes {
+    names: Vec<String>,
+    sizes: Vec<Size<f32>>,
+    /// From `layout::pairs`.
+    pairs: Vec<(usize, usize)>,
 }
 
 impl OpenFile {
@@ -63,17 +88,20 @@ impl OpenFile {
         name: String,
         path: Option<PathBuf>,
         file: KeiFile,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> OpenFile {
         cx.observe_global::<Look>(|file, cx| {
-            file.redraw(&cx.global::<Look>().palette);
+            for diagram in &mut file.diagrams {
+                diagram.redraw(&*file.measure, cx);
+                code_editor::recolour(&diagram.editor, cx);
+            }
             cx.notify();
         })
         .detach();
         let measure = Rc::new(WindowMeasure(window.text_system().clone()));
-        let mut file = OpenFile::new(name, path, file, &cx.global::<Look>().palette, measure);
-        file.fit(super::free_area(window));
+        let mut file = OpenFile::new(name, path, file, measure, window, cx);
+        file.fit(super::free_area(window, cx));
         file
     }
 
@@ -82,14 +110,82 @@ impl OpenFile {
         name: String,
         path: Option<PathBuf>,
         file: KeiFile,
-        palette: &Palette,
         measure: Rc<dyn Measure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> OpenFile {
         let diagrams = file.diagrams.into_iter().zip(0..);
-        let diagrams = diagrams.map(|(diagram, id)| OpenDiagram::new(DiagramId(id), diagram, palette, &*measure));
+        let diagrams = diagrams.map(|(diagram, id)| OpenDiagram::new(DiagramId(id), diagram, &*measure, window, cx));
         let diagrams = diagrams.collect::<Vec<_>>();
         let selected = diagrams.first().map(|diagram| diagram.id);
-        OpenFile { name, path, diagrams, selected, camera: Camera::default(), fitted: false, measure }
+        let camera = Camera::default();
+        OpenFile { name, path, diagrams, selected, selected_entity: None, camera, fitted: false, measure }
+    }
+
+    pub fn selected_diagram(&self) -> Option<&OpenDiagram> {
+        self.diagrams.iter().find(|diagram| self.selected == Some(diagram.id))
+    }
+
+    /// Selects a diagram, and none of its entities unless it was selected already.
+    pub fn select(&mut self, diagram: DiagramId) {
+        if self.selected != Some(diagram) {
+            self.selected = Some(diagram);
+            self.selected_entity = None;
+        }
+    }
+
+    /// Selects an entity of the selected diagram, and jumps to its name in the code.
+    pub fn select_entity(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(diagram) = self.selected_diagram() else { return };
+        // The drawing may still show an entity that is gone from the code.
+        let Some(entity) = diagram.erd.entity(name) else { return };
+        code_editor::jump(&diagram.editor, entity.name_span.start, window, cx);
+        self.selected_entity = Some(name.into());
+    }
+
+    /// The line of code that names the selected entity, counted from 0.
+    pub fn selected_line(&self, cx: &App) -> Option<usize> {
+        let diagram = self.selected_diagram()?;
+        let entity = diagram.erd.entity(self.selected_entity.as_deref()?)?;
+        Some(code_editor::line(&diagram.editor, entity.name_span.start, cx))
+    }
+
+    /// The outline around the selected entity, measured from the diagram's placement.
+    pub fn outline(&self, cx: &App) -> Option<Shape> {
+        let diagram = self.selected_diagram()?;
+        let name = self.selected_entity.as_deref()?;
+        let mut entities = diagram.drawn.entities.iter().zip(&diagram.scene.entities);
+        let (entity, bounds) = entities.find(|(entity, _)| entity.name == name)?;
+        Some(scene::outline(entity, *bounds, &cx.global::<Look>().palette))
+    }
+
+    /// Follows a change of a diagram's code. The scene stays as it was until the new layout is there.
+    fn code_changed(&mut self, id: DiagramId, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        diagram.erd = Rc::new(read(&diagram.code(cx)));
+        code_editor::underline(&diagram.editor, &diagram.erd.problems, cx);
+        let boxes = Boxes::of(&diagram.erd, &*self.measure);
+        if boxes == diagram.boxes {
+            // There may be one for some code in between.
+            diagram.arranging = None;
+            diagram.draw(&*self.measure, cx);
+        } else {
+            let manual = diagram.manual.clone();
+            let positions = cx.background_spawn(async move { (boxes.positions(manual.as_ref()), boxes) });
+            diagram.arranging = Some(cx.spawn(async move |file, cx| {
+                let (positions, boxes) = positions.await;
+                file.update(cx, |file, cx| file.arranged(id, boxes, positions, cx)).ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Shows a diagram's code in the layout that was worked out for it.
+    fn arranged(&mut self, id: DiagramId, boxes: Boxes, positions: Vec<Point<f32>>, cx: &mut Context<Self>) {
+        let Some(diagram) = self.diagrams.iter_mut().find(|diagram| diagram.id == id) else { return };
+        (diagram.boxes, diagram.positions) = (boxes, positions);
+        diagram.draw(&*self.measure, cx);
+        cx.notify();
     }
 
     /// Moves the camera so that every diagram is in view in `free`.
@@ -108,43 +204,57 @@ impl OpenFile {
         let height = NAME_RISE + NAME;
         Bounds::new(point(diagram.name_at().x, diagram.frame().top() - height), size(width, height))
     }
-
-    /// Draws every diagram again in the colours of `palette`.
-    fn redraw(&mut self, palette: &Palette) {
-        for diagram in &mut self.diagrams {
-            diagram.redraw(palette, &*self.measure);
-        }
-    }
 }
 
 impl OpenDiagram {
-    fn new(id: DiagramId, diagram: kei::Diagram, palette: &Palette, measure: &dyn Measure) -> OpenDiagram {
+    fn new(
+        id: DiagramId,
+        diagram: kei::Diagram,
+        measure: &dyn Measure,
+        window: &mut Window,
+        cx: &mut Context<OpenFile>,
+    ) -> OpenDiagram {
         let kei::Diagram { name, code, placement, manual } = diagram;
-        let (erd, positions) = (Erd::default(), Vec::new());
-        let scene = Rc::new(scene::build(&erd, &positions, palette, measure));
-        let mut diagram = OpenDiagram { id, name, code, placement, manual, erd, positions, scene };
-        diagram.rebuild(palette, measure);
-        diagram
-    }
-
-    /// Reads the code, arranges what it contains and draws that.
-    fn rebuild(&mut self, palette: &Palette, measure: &dyn Measure) {
-        self.erd = match DiagramKind::of(&self.code) {
-            DiagramKind::Erd => erd::parse(&self.code),
-            DiagramKind::Unsupported(_) => Erd::default(),
-        };
-        let sizes = scene::sizes(&self.erd, measure);
-        let names = self.erd.entities.iter().map(|entity| entity.name.as_str()).collect::<Vec<_>>();
-        self.positions = layout::positions(&names, &sizes, &layout::pairs(&self.erd), self.manual.as_ref());
-        self.redraw(palette, measure);
-    }
-
-    /// Draws the diagram again without moving anything in it.
-    fn redraw(&mut self, palette: &Palette, measure: &dyn Measure) {
-        self.scene = Rc::new(match DiagramKind::of(&self.code) {
-            DiagramKind::Erd => scene::build(&self.erd, &self.positions, palette, measure),
-            DiagramKind::Unsupported(kind) => scene::notice(&not_supported(kind), palette, measure),
+        let erd = Rc::new(read(&code));
+        let editor = code_editor::new_editor(&code, cx.weak_entity(), window, cx);
+        code_editor::underline(&editor, &erd.problems, cx);
+        let changes = cx.subscribe(&editor, move |file, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                file.code_changed(id, cx);
+            }
         });
+        let boxes = Boxes::of(&erd, measure);
+        let positions = boxes.positions(manual.as_ref());
+        let scene = draw(&code, &erd, &positions, measure, cx);
+        OpenDiagram {
+            id,
+            name,
+            editor,
+            placement,
+            manual,
+            drawn: erd.clone(),
+            erd,
+            boxes,
+            positions,
+            scene,
+            arranging: None,
+            _changes: changes,
+        }
+    }
+
+    pub fn code(&self, cx: &App) -> String {
+        self.editor.read(cx).text().to_string()
+    }
+
+    /// Draws what the code contains now. `boxes` and `positions` have to belong to it.
+    fn draw(&mut self, measure: &dyn Measure, cx: &App) {
+        self.drawn = self.erd.clone();
+        self.redraw(measure, cx);
+    }
+
+    /// Draws the same again in the present colours.
+    fn redraw(&mut self, measure: &dyn Measure, cx: &App) {
+        self.scene = draw(&self.code(cx), &self.drawn, &self.positions, measure, cx);
     }
 
     /// The frame around the drawing, in canvas units.
@@ -156,6 +266,35 @@ impl OpenDiagram {
     pub fn name_at(&self) -> Point<f32> {
         self.frame().origin + point(NAME_LEFT, -NAME_RISE)
     }
+}
+
+impl Boxes {
+    fn of(erd: &Erd, measure: &dyn Measure) -> Boxes {
+        let names = erd.entities.iter().map(|entity| entity.name.clone()).collect();
+        Boxes { names, sizes: scene::sizes(erd, measure), pairs: layout::pairs(erd) }
+    }
+
+    fn positions(&self, manual: Option<&kei::Positions>) -> Vec<Point<f32>> {
+        let names = self.names.iter().map(String::as_str).collect::<Vec<_>>();
+        layout::positions(&names, &self.sizes, &self.pairs, manual)
+    }
+}
+
+/// What the code of a diagram contains. That is nothing if its kind is not supported yet.
+pub fn read(code: &str) -> Erd {
+    match DiagramKind::of(code) {
+        DiagramKind::Erd => erd::parse(code),
+        DiagramKind::Unsupported(_) => Erd::default(),
+    }
+}
+
+/// The scene of a diagram in the present colours. `erd` comes from `read`.
+fn draw(code: &str, erd: &Erd, positions: &[Point<f32>], measure: &dyn Measure, cx: &App) -> Rc<Scene> {
+    let palette = &cx.global::<Look>().palette;
+    Rc::new(match DiagramKind::of(code) {
+        DiagramKind::Erd => scene::build(erd, positions, palette, measure),
+        DiagramKind::Unsupported(kind) => scene::notice(&not_supported(kind), palette, measure),
+    })
 }
 
 /// What a diagram of this kind shows instead of a drawing. `kind` is as the code names it, such as

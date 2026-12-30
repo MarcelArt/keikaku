@@ -2,7 +2,7 @@
 
 mod parse;
 
-pub use parse::parse;
+pub use parse::{parse, unquoted};
 
 use crate::colour::Colour;
 
@@ -21,6 +21,12 @@ pub struct Erd {
     pub problems: Vec<Problem>,
     /// For highlighting, in order, never overlapping. Braces, dots and the like have none.
     pub tokens: Vec<(Span, Token)>,
+}
+
+impl Erd {
+    pub fn entity(&self, name: &str) -> Option<&Entity> {
+        self.entities.iter().find(|entity| entity.name == name)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,4 +132,20 @@ pub enum Token {
     /// `>`, `<`, `-` and `<>`.
     Operator,
     Comment,
+}
+
+impl Token {
+    /// The name that a theme's code colours have for it.
+    pub fn syntax_name(self) -> &'static str {
+        match self {
+            Self::Entity => "type",
+            Self::Attribute => "property",
+            Self::Keyword => "keyword",
+            Self::Kind => "constant",
+            Self::Note => "attribute",
+            Self::Quoted => "string",
+            Self::Operator => "operator",
+            Self::Comment => "comment",
+        }
+    }
 }
