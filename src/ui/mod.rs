@@ -34,7 +34,7 @@ use gpui_kit::{
     Window, black, div, point, px,
 };
 
-use crate::{settings::Settings, theme::Theme};
+use crate::{settings::Settings, theme::Theme, watch::Watch};
 use look::Look;
 use notification::Notifications;
 use open_file::OpenFile;
@@ -71,7 +71,8 @@ const FONTS: [&[u8]; 7] = [
 /// Call it once, after `gpui_kit::init`.
 pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
-    cx.set_global(Config { settings: Settings::load(&folder), folder });
+    let first_start = !Settings::exist(&folder);
+    cx.set_global(Config { settings: Settings::load(&folder), folder, first_start });
     question::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
     cx.bind_keys([
@@ -106,6 +107,8 @@ pub fn init(folder: PathBuf, cx: &mut App) {
 struct Config {
     settings: Settings,
     folder: PathBuf,
+    /// Whether there were no settings when the app started.
+    first_start: bool,
 }
 
 impl Global for Config {}
@@ -137,6 +140,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// Where the next file dialog starts.
     folder: PathBuf,
+    /// Follows the open files on disk. `None` unless `watch_files` is called, which tests do without.
+    watch: Option<Watch>,
     notifications: Entity<Notifications>,
     /// While the code panel's edge is dragged, how far it is to the right of the pointer.
     resizing: Option<f32>,
@@ -189,6 +194,7 @@ impl Shell {
             tabs_scroll: ScrollHandle::new(),
             focus,
             folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
+            watch: None,
             notifications: cx.new(|_| Notifications::default()),
             resizing: None,
             _system: system,

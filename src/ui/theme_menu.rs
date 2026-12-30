@@ -39,7 +39,7 @@ fn mode_menu(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let current = cx.global::<Look>().mode;
         let rows = Mode::ALL.map(|mode| {
             let chosen = mode == current;
-            menu_row(mode.name(), chosen, window, cx)
+            menu_row(mode.name(), mode.name(), chosen, window, cx)
                 .role(Role::RadioButton)
                 .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
                 .on_click(cx.listener(move |menu, _, window, cx| {

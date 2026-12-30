@@ -8,9 +8,12 @@ use std::{
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
-use crate::theme::Mode;
+use crate::{disk, theme::Mode};
 
 const FILE: &str = "settings.json";
+
+/// How many recent files are remembered.
+const RECENT: usize = 10;
 
 /// Fields that a file lacks get their default, so files from older versions keep loading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,15 +24,33 @@ pub struct Settings {
     pub mode: Mode,
     /// The width of the code panel in pixels.
     pub code_width: f32,
+    /// The files that were opened or saved last, the latest first.
+    pub recent: Vec<PathBuf>,
+    /// The open files that are on disk, in the order of their tabs.
+    pub tabs: Vec<PathBuf>,
+    /// The one of `tabs` that is in front.
+    pub active: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Keikaku".into(), mode: Mode::default(), code_width: 412. }
+        Self {
+            theme: "Keikaku".into(),
+            mode: Mode::default(),
+            code_width: 412.,
+            recent: Vec::new(),
+            tabs: Vec::new(),
+            active: None,
+        }
     }
 }
 
 impl Settings {
+    /// Whether there are settings in `folder`. If not, the app starts for the first time.
+    pub fn exist(folder: &Path) -> bool {
+        folder.join(FILE).exists()
+    }
+
     /// Reads the settings in `folder`. A missing or broken file gives the defaults.
     pub fn load(folder: &Path) -> Settings {
         fs::read_to_string(folder.join(FILE)).ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
@@ -42,6 +63,21 @@ impl Settings {
             .and_then(|()| fs::write(&path, serde_json::to_string_pretty(self)?))
             .with_context(|| format!("Could not save {}", path.display()))
     }
+
+    /// Puts the file at `path` before all other recent files.
+    pub fn add_recent(&mut self, path: &Path) {
+        if can_hold(path) {
+            self.recent.retain(|earlier| !disk::same_file(earlier, path));
+            self.recent.insert(0, path.into());
+            self.recent.truncate(RECENT);
+        }
+    }
+}
+
+/// Whether settings with `path` can be saved. JSON has no way to write a path that is not Unicode,
+/// and a single one would keep everything else from being saved too.
+pub fn can_hold(path: &Path) -> bool {
+    path.to_str().is_some()
 }
 
 /// The app's config folder. Debug builds have their own, so development never touches real settings.
@@ -52,7 +88,7 @@ pub fn folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
     use super::{FILE, Settings};
     use crate::theme::Mode;
@@ -61,9 +97,39 @@ mod tests {
     fn survives_a_round_trip() {
         let parent = tempfile::tempdir().unwrap();
         let folder = parent.path().join("new");
-        let settings = Settings { theme: "Gruvbox".into(), mode: Mode::Dark, code_width: 512.5 };
+        let settings = Settings {
+            theme: "Gruvbox".into(),
+            mode: Mode::Dark,
+            code_width: 512.5,
+            recent: vec!["/plans/b.kei".into(), "/plans/größe 表.kei".into()],
+            tabs: vec!["/plans/a.kei".into(), "/plans/b.kei".into()],
+            active: Some("/plans/a.kei".into()),
+        };
+        assert!(!Settings::exist(&folder));
         settings.save(&folder).unwrap();
+        assert!(Settings::exist(&folder));
         assert_eq!(Settings::load(&folder), settings);
+    }
+
+    #[test]
+    fn remembers_ten_recent_files() {
+        let mut settings = Settings::default();
+        // The third one is opened twice.
+        for number in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 3, 12] {
+            settings.add_recent(Path::new(&format!("/plans/{number}.kei")));
+        }
+        let expected = [12, 3, 11, 10, 9, 8, 7, 6, 5, 4].map(|number| format!("/plans/{number}.kei"));
+        assert!(settings.recent.iter().eq(expected.iter().map(Path::new)), "{:?}", settings.recent);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strange_name_does_not_lose_the_settings() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+        let mut settings = Settings::default();
+        settings.add_recent(Path::new(OsStr::from_bytes(b"/plans/\xff.kei")));
+        assert_eq!(settings, Settings::default());
     }
 
     #[test]
@@ -78,5 +144,9 @@ mod tests {
         assert_eq!(load("{"), Settings::default());
         // A field that is missing does not lose the others.
         assert_eq!(load(r#"{"mode": "dark"}"#), Settings { mode: Mode::Dark, ..Settings::default() });
+        // As the first versions wrote it.
+        let old = load(r#"{"theme": "Keikaku", "mode": "light", "code_width": 500.0}"#);
+        assert_eq!((old.recent.len(), old.tabs.len(), &old.active), (0, 0, &None));
+        assert_eq!((old.mode, old.code_width), (Mode::Light, 500.));
     }
 }

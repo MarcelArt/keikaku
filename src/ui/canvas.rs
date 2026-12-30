@@ -347,7 +347,7 @@ impl Canvas {
         // It opens at the pointer, so there is no button.
         let menu = menu.trigger_with(|_, _, _| Empty.into_any_element()).absolute().left(at.x).top(at.y);
         Some(menu.content(move |_, window, cx| {
-            let reset = menu_row(RESET, false, window, cx).on_click(cx.listener(move |menu, _, window, cx| {
+            let reset = menu_row(RESET, RESET, false, window, cx).on_click(cx.listener(move |menu, _, window, cx| {
                 menu.dismiss(window, cx);
                 canvas.update(cx, |canvas, cx| canvas.reset_layout(diagram, window, cx)).ok();
             }));
@@ -681,7 +681,7 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
         window
             .update(cx, |_, window, cx| {
-                let loaded = Loaded { file: KeiFile { diagrams }, path: None, name: "test".into() };
+                let loaded = Loaded { file: KeiFile { diagrams }, name: "test".into(), ..Loaded::default() };
                 cx.new(|cx| OpenFile::new(loaded, Rc::new(Letters), window, cx))
             })
             .unwrap()

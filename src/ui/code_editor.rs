@@ -110,6 +110,19 @@ pub fn undo(editor: &Entity<EditorState>, window: &mut Window, cx: &mut App) {
     editor.focus_handle(cx).dispatch_action(&Undo, window, cx);
 }
 
+/// Replaces all of the code, as one step that can be undone. The cursor and the lines on screen stay
+/// at the same place as far as possible.
+pub fn replace(editor: &Entity<EditorState>, code: String, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |state, cx| {
+        let (cursor, scrolled) = (state.cursor_position(), state.scroll_offset());
+        // `set_value` would clear the history.
+        state.replace_all(code, window, cx);
+        let offset = state.text().position_to_offset(&cursor);
+        state.set_selected_range(offset..offset, cx);
+        state.set_scroll_offset(scrolled, cx);
+    });
+}
+
 /// The line that `offset` is in, counted from 0.
 pub fn line(editor: &Entity<EditorState>, offset: usize, cx: &App) -> usize {
     editor.read(cx).text().offset_to_position(offset).line as usize

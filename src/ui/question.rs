@@ -50,7 +50,23 @@ pub async fn ask(
     cx: &mut AsyncWindowContext,
 ) -> Answer {
     let answers = [Some(PromptButton::ok(main)), other.map(PromptButton::new), Some(PromptButton::cancel("Cancel"))];
-    let answers = answers.into_iter().flatten().collect::<Vec<_>>();
+    ask_with(heading, detail, answers.into_iter().flatten().collect(), cx).await
+}
+
+/// Asks a question that the user did not cause, so there is nothing to cancel. `main` has to be the
+/// answer that changes nothing, because Escape gives it too, and so may a key that was meant for the
+/// code.
+pub async fn choose(
+    heading: &str,
+    detail: &str,
+    main: &'static str,
+    other: &'static str,
+    cx: &mut AsyncWindowContext,
+) -> Answer {
+    ask_with(heading, detail, vec![PromptButton::ok(main), PromptButton::new(other)], cx).await
+}
+
+async fn ask_with(heading: &str, detail: &str, answers: Vec<PromptButton>, cx: &mut AsyncWindowContext) -> Answer {
     let answer = cx.update(|window, cx| {
         let free = !window.has_active_prompt();
         free.then(|| window.prompt(PromptLevel::Warning, heading, Some(detail), &answers, cx))
@@ -85,6 +101,8 @@ impl Question {
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         let cancel = self.answers.iter().position(|(answer, _)| answer.is_cancel());
+        // Without Cancel, it is the main answer that changes nothing.
+        let cancel = cancel.or(self.answers.iter().position(|(answer, _)| matches!(answer, PromptButton::Ok(_))));
         cancel.into_iter().for_each(|cancel| cx.emit(PromptResponse(cancel)));
     }
 
@@ -111,10 +129,11 @@ impl Focusable for Question {
 impl Render for Question {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = div().flex().gap(px(8.));
+        let others = self.answers.iter().filter(|(answer, _)| matches!(answer, PromptButton::Other(_))).count();
         for (place, answer) in self.in_order().into_iter().enumerate() {
             let (button, focus) = &self.answers[answer];
             // What gives something up stands apart from the rest.
-            if place == 0 && !matches!(button, PromptButton::Other(_)) || place == 1 && self.answers.len() > 2 {
+            if place == others {
                 row = row.child(div().flex_1());
             }
             let main = matches!(button, PromptButton::Ok(_));

@@ -1,21 +1,24 @@
-//! The files in the window: their tabs, and everything that opens, saves and closes.
+//! The files in the window: their tabs, and everything that opens, saves and closes. It also follows
+//! what other programs do to them, and remembers them for the next start.
 
 use std::{
     collections::HashMap,
+    fs, mem,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use gpui_kit::base::Popover;
+use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, kbd::Kbd, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, App, AsyncWindowContext, Context, DragMoveEvent, Empty, Entity, EntityId, Focusable as _, FontWeight,
-    Keystroke, MouseButton, PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, Window,
-    div, px,
+    Anchor, App, AsyncWindowContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, Focusable as _, FontWeight,
+    Keystroke, MouseButton, PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity,
+    Window, div, px, relative,
 };
 
 use super::{
-    BOTTOM, Shell, TOP,
+    BOTTOM, Config, Shell, TOP,
     buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, menu_row, plain_button},
     canvas::Canvas,
     floating,
@@ -23,18 +26,28 @@ use super::{
     question::{self, Answer},
 };
 use crate::{
-    disk::{self, Loaded},
+    disk::{self, Loaded, Outside},
     kei::{self, KeiFile},
+    settings,
+    watch::Watch,
 };
 
 gpui_kit::actions!(keikaku, [New, Open, Save, SaveAs, CloseTab, NextTab, PreviousTab]);
 
 const ENDING: &str = ".kei";
 
+/// What the very first start shows.
+const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
+
+/// How often a change on disk looks whether the question before it is answered.
+const PAUSE: Duration = Duration::from_millis(200);
+
 /// An open file, and the canvas that shows it.
 pub struct Tab {
     pub file: Entity<OpenFile>,
     pub canvas: Entity<Canvas>,
+    /// Where the file is on disk: its path, and what that leads to if it is a symbolic link.
+    places: Vec<PathBuf>,
     /// Draws the window again when the file changes.
     _changes: Subscription,
 }
@@ -48,18 +61,87 @@ enum Closing {
     Window,
 }
 
+/// Starting up.
+impl Shell {
+    /// Opens the files from last time, and then those that `paths` name.
+    pub fn start(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Config { settings, first_start, .. } = cx.global::<Config>();
+        let (tabs, active, first_start) = (settings.tabs.clone(), settings.active.clone(), *first_start);
+        let mut gone = Vec::new();
+        for path in &tabs {
+            if path.try_exists().is_ok_and(|exists| !exists) {
+                gone.push(disk::name(path));
+            } else if self.at_path(path, cx).is_none() {
+                match disk::load(path) {
+                    // Behind the others, so that nothing is remembered before all of them are open.
+                    Ok(loaded) => drop(self.add_behind(loaded, window, cx)),
+                    Err(reason) => self.not_opened(path, reason, cx),
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let reason = if gone.len() == 1 { "This file no longer exists." } else { "These files no longer exist." };
+            self.failed(format!("Could not open {}", listed(&gone)), reason.into(), cx);
+        }
+        let front = active.and_then(|active| self.at_path(&active, cx));
+        if let Some(front) = front.or(self.tabs.last().map(|tab| tab.file.clone())) {
+            self.show(&front, window, cx);
+        }
+        self.open_named(paths, window, cx);
+        if self.tabs.is_empty() {
+            if first_start && paths.is_empty() {
+                let example = kei::read(EXAMPLE).expect("a test reads the example");
+                self.add_untitled("example", example, window, cx);
+            } else {
+                self.new_file(window, cx);
+            }
+        }
+        if first_start {
+            // From now on, there are settings.
+            Config::save(cx);
+        }
+    }
+
+    /// Opens the files that someone named outside the app, on the command line or in Finder. One that
+    /// does not exist yet is empty, and is saved at its path.
+    pub fn open_named(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            let is_new = path.try_exists().is_ok_and(|exists| !exists) && self.at_path(path, cx).is_none();
+            match std::path::absolute(path) {
+                Ok(path) if is_new => {
+                    let loaded = Loaded { file: empty(), name: disk::name(&path), path: Some(path), text: None };
+                    self.add(loaded, window, cx);
+                }
+                _ => self.open_path(path, window, cx),
+            }
+        }
+    }
+
+    /// Remembers which files are open, so that the next start finds them again.
+    fn remember_tabs(&self, cx: &mut Context<Self>) {
+        let on_disk = |file: &Entity<OpenFile>| {
+            let OpenFile { path, disk, .. } = file.read(cx);
+            path.clone().filter(|path| disk.is_some() && settings::can_hold(path))
+        };
+        let tabs = self.tabs.iter().filter_map(|tab| on_disk(&tab.file)).collect::<Vec<_>>();
+        let active = self.front.as_ref().and_then(on_disk);
+        let settings = &cx.global::<Config>().settings;
+        if settings.tabs != tabs || settings.active != active {
+            Config::change(cx, |settings| (settings.tabs, settings.active) = (tabs, active));
+        }
+    }
+}
+
 /// Opening files.
 impl Shell {
     /// Opens a file with one empty diagram.
     pub fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let code = "entity-relationship-diagram\n".into();
-        let diagram = kei::Diagram { name: "Diagram 1".into(), code, ..Default::default() };
-        self.add_untitled("Untitled", KeiFile { diagrams: vec![diagram] }, window, cx);
+        self.add_untitled("Untitled", empty(), window, cx);
     }
 
     /// Opens a file that is not on disk. It counts as unsaved only once it changes.
     pub fn add_untitled(&mut self, name: &str, file: KeiFile, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.add(Loaded { file, path: None, name: name.into() }, window, cx);
+        let file = self.add(Loaded { file, name: name.into(), ..Loaded::default() }, window, cx);
         file.update(cx, |file, cx| file.mark_saved(cx));
     }
 
@@ -82,15 +164,28 @@ impl Shell {
 
     /// Opens the file at `path`, or shows its tab if it is open already.
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = self.at_path(path, cx) {
-            return self.show(&file, window, cx);
-        }
-        match disk::load(path) {
-            Ok(loaded) => {
-                self.add(loaded, window, cx);
-                self.remember_folder(path);
+        let file = match self.at_path(path, cx) {
+            Some(file) => {
+                self.show(&file, window, cx);
+                file
             }
-            Err(reason) => self.failed(format!("Could not open {}", disk::name(path)), reason, cx),
+            None => match disk::load(path) {
+                Ok(loaded) => self.add(loaded, window, cx),
+                Err(reason) => return self.not_opened(path, reason, cx),
+            },
+        };
+        self.remember_folder(path);
+        // An import has no path, and is recent only once it is saved.
+        if let Some(path) = file.read(cx).path.clone() {
+            remember_recent(&path, cx);
+        }
+    }
+
+    /// Opens a recent file. If it is gone, it is no longer a recent one either.
+    fn open_recent(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(path, window, cx);
+        if path.try_exists().is_ok_and(|exists| !exists) {
+            Config::change(cx, |settings| settings.recent.retain(|recent| recent != path));
         }
     }
 
@@ -103,11 +198,18 @@ impl Shell {
 
     /// Shows a file in a new tab, after all others.
     fn add(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> Entity<OpenFile> {
+        let file = self.add_behind(loaded, window, cx);
+        self.show(&file, window, cx);
+        file
+    }
+
+    /// Like `add`, but leaves the file in front that is there.
+    fn add_behind(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> Entity<OpenFile> {
         let file = cx.new(|cx| OpenFile::open(loaded, window, cx));
         let canvas = cx.new(|cx| Canvas::new(file.clone(), window, cx));
         let changes = cx.observe(&file, |_, _, cx| cx.notify());
-        self.tabs.push(Tab { file: file.clone(), canvas, _changes: changes });
-        self.show(&file, window, cx);
+        self.tabs.push(Tab { file: file.clone(), canvas, places: Vec::new(), _changes: changes });
+        self.follow(&file, cx);
         file
     }
 
@@ -116,6 +218,10 @@ impl Shell {
         if let Some(folder) = std::path::absolute(path).ok().as_deref().and_then(Path::parent) {
             self.folder = folder.into();
         }
+    }
+
+    fn not_opened(&mut self, path: &Path, reason: String, cx: &mut Context<Self>) {
+        self.failed(format!("Could not open {}", disk::name(path)), reason, cx);
     }
 
     fn no_dialog(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
@@ -158,6 +264,7 @@ impl Shell {
         let focus = self.front().map_or(self.focus.clone(), |tab| tab.canvas.focus_handle(cx));
         focus.focus(window, cx);
         self.retitle(window, cx);
+        self.remember_tabs(cx);
         cx.notify();
     }
 
@@ -176,6 +283,7 @@ impl Shell {
         if event.bounds.contains(&pointer) && (from < to && past_middle || from > to && !past_middle) {
             let tab = self.tabs.remove(from);
             self.tabs.insert(to, tab);
+            self.remember_tabs(cx);
             cx.notify();
         }
     }
@@ -244,18 +352,131 @@ impl Shell {
     /// Saves a file at `path`, where it belongs from then on. Returns whether that worked. If not,
     /// nothing changes.
     fn save_to(&mut self, file: &Entity<OpenFile>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Err(reason) = disk::save(&path, &file.read(cx).text(cx)) {
+        let text = file.read(cx).text(cx);
+        if let Err(reason) = disk::save(&path, &text) {
             self.failed(format!("Could not save {}", disk::name(&path)), reason, cx);
             return false;
         }
         self.remember_folder(&path);
+        remember_recent(&path, cx);
         file.update(cx, |file, cx| {
-            (file.name, file.path) = (disk::name(&path), Some(path));
+            (file.name, file.path, file.disk) = (disk::name(&path), Some(path), Some(text));
             file.mark_saved(cx);
             cx.notify();
         });
+        self.follow(file, cx);
         self.retitle(window, cx);
+        self.remember_tabs(cx);
         true
+    }
+}
+
+/// Changes by other programs.
+impl Shell {
+    /// Follows what other programs do to the open files. Call it before the first one is open.
+    pub fn watch_files(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (shell, window) = (cx.weak_entity(), window.window_handle());
+        let on_change = move |paths: Vec<PathBuf>, cx: &mut App| {
+            let change = |window: &mut Window, cx: &mut App| {
+                shell.update(cx, |shell, cx| shell.changed_outside(&paths, window, cx)).ok();
+            };
+            // Without the window, there is nothing left to follow.
+            window.update(cx, |_, window, cx| change(window, cx)).ok();
+        };
+        self.watch = Some(Watch::new(on_change, cx));
+    }
+
+    /// Watches a file where it is now, instead of where it was.
+    fn follow(&mut self, file: &Entity<OpenFile>, cx: &App) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.file == *file) else { return };
+        let path = file.read(cx).path.clone();
+        let target =
+            path.as_ref().and_then(|path| fs::canonicalize(path).ok()).filter(|target| path.as_ref() != Some(target));
+        let now = path.into_iter().chain(target).collect::<Vec<_>>();
+        let before = mem::replace(&mut tab.places, now);
+        if let Some(watch) = &mut self.watch {
+            // In this order, a folder that stays the same is watched all the time.
+            tab.places.iter().for_each(|place| watch.add(place));
+            before.iter().for_each(|place| watch.remove(place));
+        }
+    }
+
+    /// Looks again at every open file that is at one of `paths`. Saving a file here ends up here too.
+    pub fn changed_outside(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let is_at = |tab: &&Tab| {
+            // A folder that is moved takes its files along.
+            let at =
+                |path: &PathBuf| tab.places.iter().any(|place| place.starts_with(path) || disk::same_file(place, path));
+            paths.iter().any(at)
+        };
+        let files = self.tabs.iter().filter(is_at).map(|tab| tab.file.clone()).collect::<Vec<_>>();
+        if files.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |shell, cx| {
+            for file in files {
+                // There can only be one question at a time, and its answer may change what has to
+                // happen here.
+                while cx.update(|window, _| window.has_active_prompt()).unwrap_or(false) {
+                    cx.background_executor().timer(PAUSE).await;
+                }
+                let found = shell.update_in(cx, |shell, window, cx| shell.look_again(&file, window, cx));
+                let Ok(found) = found else { return };
+                let Some((name, content, text)) = found else { continue };
+                let heading = format!("Reload {name}?");
+                let detail = "Another program changed this file. Reloading it replaces your unsaved changes.";
+                let answer = question::choose(&heading, detail, "Keep mine", "Reload", cx).await;
+                let follow = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    file.update(cx, |file, cx| match answer {
+                        Answer::Other => file.reload(content, text, window, cx),
+                        Answer::Main | Answer::Cancel => file.keep(&content, text, cx),
+                    });
+                    shell.remember_tabs(cx);
+                };
+                if shell.update_in(cx, follow).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Compares an open file with what is on disk now, and follows it. If that would replace unsaved
+    /// changes, it shows the file instead, and gives its name and what is on disk, for a question.
+    fn look_again(
+        &mut self,
+        file: &Entity<OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, KeiFile, String)> {
+        // It may have been closed in the meantime.
+        self.position(file)?;
+        let open = file.read(cx);
+        let name = open.name.clone();
+        match disk::look_again(open.path.as_ref()?, open.disk.as_deref()) {
+            Outside::Same => return None,
+            Outside::Changed { file: content, text } => {
+                if open.unsaved(cx) && open.text(cx) != kei::write(&content) {
+                    self.show(file, window, cx);
+                    return Some((name, content, text));
+                }
+                file.update(cx, |file, cx| file.reload(content, text, window, cx));
+            }
+            Outside::Unreadable { reason, text } => {
+                if text.is_some() {
+                    // So that the same text is not explained twice.
+                    file.update(cx, |file, _| file.disk = text);
+                }
+                self.failed(format!("Could not reload {name}"), reason, cx);
+            }
+            Outside::Gone => {
+                file.update(cx, |file, cx| file.gone(cx));
+                let reason = "Another program moved or deleted it. Save it to keep it.".into();
+                self.failed(format!("{name} is gone"), reason, cx);
+            }
+        }
+        self.remember_tabs(cx);
+        None
     }
 }
 
@@ -287,6 +508,7 @@ impl Shell {
 
     /// Asks about one unsaved file after the other, and stops at the first Cancel.
     fn ask_then_close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.front.clone();
         cx.spawn_in(window, async move |shell, cx| {
             // The files that need not be saved, with what was in them when the user said so.
             let mut given_up = HashMap::new();
@@ -302,6 +524,10 @@ impl Shell {
                         (Some(file), _) => shell.show(file, window, cx),
                         (None, Closing::Tab(file)) => shell.remove(file, window, cx),
                         (None, Closing::Window) => {
+                            // The next start shows what was in front before the questions.
+                            if let Some(front) = &front {
+                                shell.show(front, window, cx);
+                            }
                             window.remove_window();
                             cx.quit();
                         }
@@ -351,7 +577,10 @@ impl Shell {
     /// Takes a file out of the window. The one after it comes to the front, or else the one before.
     fn remove(&mut self, file: &Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(position) = self.position(file) else { return };
-        self.tabs.remove(position);
+        let tab = self.tabs.remove(position);
+        if let Some(watch) = &mut self.watch {
+            tab.places.iter().for_each(|place| watch.remove(place));
+        }
         if self.front.as_ref() == Some(file) {
             let next = self.tabs.get(position).or(self.tabs.last());
             self.front = next.map(|tab| tab.file.clone());
@@ -502,7 +731,7 @@ impl Shell {
                 let rows = rows.map(|(name, keys, disabled, command)| {
                     let shell = shell.clone();
                     let keys = div().ml_auto().font_family(mono.clone()).text_size(px(12.5)).child(keys_shown(keys));
-                    menu_row(name, false, window, cx)
+                    menu_row(name, name, false, window, cx)
                         .disabled(disabled)
                         .styles(|styles| styles.disabled(|style| style.text_color(muted)))
                         .child(keys.font_weight(FontWeight::NORMAL).text_color(muted))
@@ -512,7 +741,7 @@ impl Shell {
                         }))
                 });
                 let menu = floating(div(), cx).relative().w(px(262.)).p(px(5.)).flex().flex_col().children(rows);
-                menu.id("file-rows").test_support()
+                menu.children(recent_files(&shell, window, cx)).id("file-rows").test_support()
             },
         )
     }
@@ -540,9 +769,84 @@ impl Shell {
     }
 }
 
+/// The part of the folder menu below its commands. `None` if there are no recent files.
+fn recent_files(shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut Context<PopoverState>) -> Option<Div> {
+    let recent = cx.global::<Config>().settings.recent.clone();
+    if recent.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let (muted, border, mono) = (theme.muted_foreground, theme.border, theme.mono_font_family.clone());
+    let heading = div().px(px(9.)).pl(px(31.)).pt(px(9.)).pb(px(7.)).text_size(px(13.)).line_height(px(13.));
+    let heading = heading.font_weight(FontWeight::SEMIBOLD).text_color(muted).child("Recent files");
+    let mut rows = div().flex().flex_col().child(heading);
+    for (number, path) in recent.into_iter().enumerate() {
+        let (shell, name, folder) = (shell.clone(), disk::name(&path), folder_of(&path));
+        let name = without_ending(&name).to_string();
+        let label = format!("{name}, {folder}");
+        let whole = SharedString::from(path.display().to_string());
+        // It gets the space that the name leaves, and its end says more than its start.
+        let folder = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(folder);
+        let folder = folder
+            .text_right()
+            .line_height(relative(1.4))
+            .font_family(mono.clone())
+            .text_size(px(12.5))
+            .text_color(muted);
+        let row = menu_row(("recent", number), name, false, window, cx)
+            .accessibility_label(label)
+            .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+            .child(folder.font_weight(FontWeight::NORMAL))
+            .on_click(cx.listener(move |menu, _, window, cx| {
+                menu.dismiss(window, cx);
+                shell.update(cx, |shell, cx| shell.open_recent(&path, window, cx)).ok();
+            }));
+        rows = rows.child(row);
+    }
+    let clear = menu_row("Clear list", "Clear list", false, window, cx);
+    let clear = clear.on_click(cx.listener(|menu, _, window, cx| {
+        menu.dismiss(window, cx);
+        Config::change(cx, |settings| settings.recent.clear());
+    }));
+    Some(rows.child(div().my(px(5.)).mx(px(4.)).h(px(1.)).bg(border)).child(clear))
+}
+
 /// The file's name as its tab shows it.
 fn tab_name(file: &OpenFile) -> &str {
-    file.name.strip_suffix(ENDING).unwrap_or(&file.name)
+    without_ending(&file.name)
+}
+
+fn without_ending(name: &str) -> &str {
+    name.strip_suffix(ENDING).unwrap_or(name)
+}
+
+/// The folder of the file at `path` as people write it, with `~` for their own one.
+pub fn folder_of(path: &Path) -> String {
+    let folder = path.parent().unwrap_or(path);
+    let in_home = dirs::home_dir().and_then(|home| Some(folder.strip_prefix(home).ok()?.to_path_buf()));
+    let shown = in_home.map(|rest| if rest.as_os_str().is_empty() { "~".into() } else { Path::new("~").join(rest) });
+    shown.as_deref().unwrap_or(folder).display().to_string()
+}
+
+/// `names` in a sentence, such as `a.kei, b.kei and c.kei`.
+fn listed(names: &[String]) -> String {
+    match names {
+        [names @ .., last] if !names.is_empty() => format!("{} and {last}", names.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The content of a new file: one empty diagram.
+fn empty() -> KeiFile {
+    let code = "entity-relationship-diagram\n".into();
+    KeiFile { diagrams: vec![kei::Diagram { name: "Diagram 1".into(), code, ..Default::default() }] }
+}
+
+/// Puts the file at `path` first in the list of recent files.
+fn remember_recent(path: &Path, cx: &mut App) {
+    if cx.global::<Config>().settings.recent.first().is_none_or(|first| first != path) {
+        Config::change(cx, |settings| settings.add_recent(path));
+    }
 }
 
 /// `keys` as a menu shows them, such as `Ctrl Shift S`.
@@ -557,4 +861,29 @@ async fn may_replace(path: &Path, cx: &mut AsyncWindowContext) -> bool {
     let folder = path.parent().map(disk::name).unwrap_or_default();
     let detail = format!("There is already a file with this name in {folder}.");
     question::ask(&heading, &detail, "Replace", None, cx).await == Answer::Main
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{folder_of, listed};
+
+    #[test]
+    fn shortens_the_home_folder() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(folder_of(&home.join("plan.kei")), "~");
+        assert_eq!(
+            folder_of(&home.join("Projects").join("plan.kei")),
+            Path::new("~").join("Projects").to_str().unwrap()
+        );
+        assert_eq!(folder_of(Path::new("/srv/shared/plan.kei")), "/srv/shared");
+    }
+
+    #[test]
+    fn lists_names_in_a_sentence() {
+        let names = ["a.kei", "b.kei", "c.kei"].map(String::from);
+        let sentences = ["a.kei", "a.kei and b.kei", "a.kei, b.kei and c.kei"];
+        assert_eq!([1, 2, 3].map(|count| listed(&names[..count])), sentences);
+    }
 }

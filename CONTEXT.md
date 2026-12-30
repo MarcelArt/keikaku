@@ -11,11 +11,18 @@ What the user saves, opens and closes. It holds one or more diagrams, and each o
 _Avoid_: Project, workspace, document
 
 **Unsaved**:
-Said of a file whose diagrams differ from what was last opened or saved. Closing it asks first.
+Said of a file whose diagrams differ from what the app last read from disk or saved. A file that is gone from disk is unsaved too. Closing it asks first.
 _Avoid_: Dirty, modified
 
 **Import**:
 A file made from an `.eraserdiagram` file. It is unsaved from the start and gets a place of its own when it is saved, so the original never changes.
+
+**Recent file**:
+One of the ten files that were opened or saved last. The folder menu offers them.
+
+**Reload**:
+Taking over what another program wrote into an open file. It asks first if the file is unsaved.
+_Avoid_: Refresh, sync
 
 **Canvas**:
 The one surface that shows all the diagrams of a file.

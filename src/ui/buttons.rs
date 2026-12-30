@@ -3,7 +3,7 @@
 use gpui_kit::base::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, FocusHandle, FontWeight, Hsla, SharedString, Svg, Window, div, px, svg};
+use gpui_kit::{App, ElementId, FocusHandle, FontWeight, Hsla, SharedString, Svg, Window, div, px, relative, svg};
 
 pub const FILLED_RADIUS: f32 = 9.;
 
@@ -79,17 +79,30 @@ pub fn hover_icon(name: &str, size: f32, colour: Hsla, hovered: Hsla, group: imp
         .group_hover(group, move |style| style.text_color(hovered))
 }
 
-/// A row in a menu, with a check if it is the current choice.
-pub fn menu_row(name: &'static str, checked: bool, window: &mut Window, cx: &mut App) -> Button {
-    button(name, window, cx)
+/// A row in a menu, with a check if it is the current choice. A name that is too long is cut off.
+pub fn menu_row(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    checked: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Button {
+    let name = name.into();
+    button(id, window, cx)
         .h(px(29.))
         .px(px(9.))
         .gap(px(8.))
         .justify_start()
-        .accessibility_label(name)
+        .accessibility_label(name.clone())
         // The space for the check stays, so that all names start at the same place.
-        .child(div().size(px(14.)).when(checked, |space| space.child(Icon::new(IconName::Check).size(px(14.)))))
-        .child(name)
+        .child(
+            div()
+                .flex_none()
+                .size(px(14.))
+                .when(checked, |space| space.child(Icon::new(IconName::Check).size(px(14.)))),
+        )
+        // Higher than a line in a button, or cutting off the name would cut off the tail of a `g` too.
+        .child(div().min_w_0().line_height(relative(1.4)).truncate().child(name))
 }
 
 /// Gives a button with corners of `FILLED_RADIUS` the look of those in questions and in the empty

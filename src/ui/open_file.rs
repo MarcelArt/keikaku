@@ -1,6 +1,6 @@
 //! An open file: its diagrams, ready to edit and to paint, and how the user looks at them.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{mem, path::PathBuf, rc::Rc};
 
 use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::prelude::*;
@@ -38,9 +38,12 @@ pub struct OpenFile {
     pub name: String,
     /// `None` until it is saved for the first time.
     pub path: Option<PathBuf>,
-    /// What `text` was when the file was last opened or saved. `None` for an import, which is not
-    /// on disk in any form that `text` could be compared with.
+    /// What `text` was when the file was last opened or saved. `None` for an import and for a file
+    /// that is gone, which are not on disk in any form that `text` could be compared with.
     saved: Option<String>,
+    /// The exact text that was last read from disk or written to it. `None` while the file is not
+    /// there.
+    pub disk: Option<String>,
     /// In the order of the file. Later ones lie on top.
     pub diagrams: Vec<OpenDiagram>,
     pub selected: Option<DiagramId>,
@@ -52,6 +55,8 @@ pub struct OpenFile {
     pub fitted: bool,
     /// The changes of arrangements, apart from those of the code, which are in the editors.
     history: History,
+    /// The number of the next diagram.
+    next_id: u64,
     measure: Rc<dyn Measure>,
 }
 
@@ -114,7 +119,8 @@ impl OpenFile {
 
     /// The file with its first diagram selected, and the camera at the origin.
     pub fn new(loaded: Loaded, measure: Rc<dyn Measure>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
-        let Loaded { file, path, name } = loaded;
+        let Loaded { file, path, name, text } = loaded;
+        let next_id = file.diagrams.len() as u64;
         let diagrams = file.diagrams.into_iter().zip(0..);
         let diagrams = diagrams.map(|(diagram, id)| OpenDiagram::new(DiagramId(id), diagram, &*measure, window, cx));
         let diagrams = diagrams.collect::<Vec<_>>();
@@ -124,12 +130,14 @@ impl OpenFile {
             name,
             path,
             saved: None,
+            disk: text,
             diagrams,
             selected,
             selected_entity: None,
             camera,
             fitted: false,
             history: History::default(),
+            next_id,
             measure,
         };
         if file.path.is_some() {
@@ -156,6 +164,64 @@ impl OpenFile {
     /// Takes the file as it is now for saved, until it changes.
     pub fn mark_saved(&mut self, cx: &App) {
         self.saved = Some(self.text(cx));
+    }
+
+    /// Takes over what another program wrote: `content`, which was read from `text`. The camera stays
+    /// where it is, and so does the selected diagram. A diagram whose name is still there keeps its
+    /// editor, so that a change of its code can be undone.
+    pub fn reload(&mut self, content: KeiFile, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut before = mem::take(&mut self.diagrams);
+        for new in content.diagrams {
+            let Some(same) = before.iter().position(|diagram| diagram.name == new.name) else {
+                let id = DiagramId(self.next_id);
+                self.next_id += 1;
+                self.diagrams.push(OpenDiagram::new(id, new, &*self.measure, window, cx));
+                continue;
+            };
+            let mut diagram = before.remove(same);
+            let id = diagram.id;
+            diagram.placement = new.placement;
+            let moved = diagram.manual != new.manual;
+            diagram.manual = new.manual;
+            diagram.coloured = None;
+            // Line by line, because on disk the last one always ends with a line break.
+            let changed = !diagram.code(cx).lines().eq(new.code.lines());
+            if changed {
+                // `code_changed` does the rest.
+                code_editor::replace(&diagram.editor, new.code, window, cx);
+            }
+            self.diagrams.push(diagram);
+            if changed {
+                // Parse and lay out now so `mark_saved` below sees the new entities and manual positions.
+                self.code_changed(id, cx);
+            } else if moved {
+                self.lay_out(id, cx);
+            }
+        }
+        for removed in before {
+            self.history.forget(removed.id);
+        }
+        if self.selected_diagram().is_none() {
+            self.selected = self.diagrams.first().map(|diagram| diagram.id);
+            self.selected_entity = None;
+        }
+        self.disk = Some(text);
+        self.mark_saved(cx);
+        cx.notify();
+    }
+
+    /// Stays as it is, although another program wrote `content`, which was read from `text`.
+    pub fn keep(&mut self, content: &KeiFile, text: String, cx: &mut Context<Self>) {
+        self.saved = Some(kei::write(content));
+        self.disk = Some(text);
+        cx.notify();
+    }
+
+    /// Stays as it is, although the file is no longer on disk.
+    pub fn gone(&mut self, cx: &mut Context<Self>) {
+        self.saved = None;
+        self.disk = None;
+        cx.notify();
     }
 
     pub fn selected_diagram(&self) -> Option<&OpenDiagram> {

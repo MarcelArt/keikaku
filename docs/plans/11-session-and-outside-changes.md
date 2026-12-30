@@ -1,8 +1,22 @@
 # 11 · Session and outside changes
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [10](10-tabs-and-saving.md) · Used by: [16](16-built-in-themes.md), [17](17-custom-themes.md)
+
+## Result
+
+Keikaku starts with the tabs from last time, offers recent files, opens what the command line names and follows changes by other programs. On Linux, the real app was checked in a virtual desktop: the first start, two files as arguments, the tabs after `kill -9`, `git checkout`, a deleted file, the question and the menu in both variants. The mouse and the keyboard do not work there, so those are covered by UI tests only. Opening files from Finder is untested, because it needs macOS.
+
+- The question has the answers `Reload` on the left and `Keep mine` as the main one, without Cancel. It can appear while the user is typing, so Enter and Escape must not replace anything.
+- Changes wait while another question is open, because its answer may save or close the file.
+- After `Keep mine`, a file is compared with what is on disk now. If both sides made the same change, there is no question and nothing is unsaved.
+- A file that is gone leaves the remembered tabs until it is back or saved again. So does one named on the command line that was never saved.
+- An import becomes a recent file only once it is saved. Restoring tabs does not change the recent files.
+- After questions on quitting, the file that was in front before them is remembered.
+- A symbolic link is watched where it is and where it leads to.
+- `async-channel` is a new dependency besides `notify`, for the channel between the threads. The kit already contains it. `Watch` holds its watcher in an `Option`, because the system may refuse to create one.
+- `Shell::new` does not watch the disk. `main.rs` calls `watch_files`, so UI tests stay independent of real time.
 
 ## Goal
 

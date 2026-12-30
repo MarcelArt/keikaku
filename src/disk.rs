@@ -1,4 +1,5 @@
-//! Opens and saves files on disk. Its errors are messages for people.
+//! Opens and saves files on disk, and says what became of them there. Its errors are messages for
+//! people.
 
 use std::{
     fs, io,
@@ -6,43 +7,94 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gpui_kit::http_client::Url;
+
 use crate::kei::{self, KeiFile};
 
 /// What `load` found.
+#[derive(Default)]
 pub struct Loaded {
     pub file: KeiFile,
     /// `None` for an import, so that saving never replaces the original.
     pub path: Option<PathBuf>,
     /// The file's name on disk. That of an import has no ending.
     pub name: String,
+    /// The text on disk that `file` was read from. `None` for an import, and for a file that is not
+    /// there yet.
+    pub text: Option<String>,
+}
+
+/// What became of an open file on disk.
+#[derive(Debug, PartialEq)]
+pub enum Outside {
+    /// Its text is what it was.
+    Same,
+    /// It has another text, which contains `file`.
+    Changed {
+        file: KeiFile,
+        text: String,
+    },
+    /// It cannot be opened any more. The text is `None` if it cannot even be read.
+    Unreadable {
+        reason: String,
+        text: Option<String>,
+    },
+    Gone,
 }
 
 /// Opens a `.kei` file, or an `.eraserdiagram` file as a new file without a path.
 pub fn load(path: &Path) -> Result<Loaded, String> {
-    let text = fs::read_to_string(path).map_err(|error| match error.kind() {
+    let text = fs::read_to_string(path).map_err(not_read)?;
+    // The content decides, so a file keeps opening after someone renames it.
+    if text.trim_start_matches('\u{feff}').starts_with("keikaku ") {
+        let file = read(&text)?;
+        // Relative paths would change their meaning with the current folder.
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        return Ok(Loaded { file, name: name(&path), path: Some(path), text: Some(text) });
+    }
+    if path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("eraserdiagram")) {
+        // It becomes the name of a diagram, which is one line of text.
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().replace(char::is_control, " ");
+        return Ok(Loaded { file: kei::from_eraser(&name, &text), name, ..Loaded::default() });
+    }
+    Err("This is not a Keikaku file.".into())
+}
+
+/// Looks at an open file again. `known` is the text that was last read from it or written to it, or
+/// `None` if it was not there.
+pub fn look_again(path: &Path, known: Option<&str>) -> Outside {
+    let text = match fs::read_to_string(path) {
+        Ok(text) if known == Some(&text) => return Outside::Same,
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return if known.is_some() { Outside::Gone } else { Outside::Same };
+        }
+        Err(error) => {
+            return Outside::Unreadable { reason: not_read(error), text: None };
+        }
+    };
+    match read(&text) {
+        Ok(file) => Outside::Changed { file, text },
+        Err(reason) => Outside::Unreadable { reason, text: Some(text) },
+    }
+}
+
+fn not_read(error: io::Error) -> String {
+    match error.kind() {
         io::ErrorKind::NotFound => "There is no such file.".into(),
         io::ErrorKind::PermissionDenied => "You are not allowed to read this file.".into(),
         io::ErrorKind::IsADirectory => "This is a folder.".into(),
         io::ErrorKind::InvalidData => "This file is not text.".into(),
         _ => error.to_string(),
-    })?;
-    // The content decides, so a file keeps opening after someone renames it.
-    if text.trim_start_matches('\u{feff}').starts_with("keikaku ") {
-        let file = kei::read(&text).map_err(|error| match error.line {
-            // About the file as a whole.
-            1 => error.message,
-            line => format!("Line {line}: {}", error.message),
-        })?;
-        // Relative paths would change their meaning with the current folder.
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-        return Ok(Loaded { file, name: name(&path), path: Some(path) });
     }
-    if path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("eraserdiagram")) {
-        // It becomes the name of a diagram, which is one line of text.
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().replace(char::is_control, " ");
-        return Ok(Loaded { file: kei::from_eraser(&name, &text), path: None, name });
-    }
-    Err("This is not a Keikaku file.".into())
+}
+
+fn read(text: &str) -> Result<KeiFile, String> {
+    kei::read(text).map_err(|error| match error.line {
+        // About the file as a whole.
+        1 => error.message,
+        line => format!("Line {line}: {}", error.message),
+    })
 }
 
 /// Replaces the file completely or not at all.
@@ -86,6 +138,11 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     a == b || fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
+/// The path in a `file:` URL, which is how macOS names the files it wants opened.
+pub fn from_url(url: &str) -> Option<PathBuf> {
+    Url::parse(url).ok()?.to_file_path().ok()
+}
+
 /// The last part of `path`, for people.
 pub fn name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -95,7 +152,7 @@ pub fn name(path: &Path) -> String {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{load, same_file, save};
+    use super::{Outside, from_url, load, look_again, same_file, save};
     use crate::kei;
 
     const EXAMPLE: &str = include_str!("../assets/samples/example.kei");
@@ -127,6 +184,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
         let loaded = load(&path).unwrap();
+        assert_eq!(loaded.text, Some(kei::write(&file)));
         assert_eq!((loaded.file, loaded.name.as_str(), loaded.path), (file, "my plan.kei", Some(path)));
         assert_eq!(names(folder.path()), ["my plan.kei"]);
     }
@@ -139,6 +197,7 @@ mod tests {
             fs::write(&path, "\u{feff}keikaku 1\r\n").unwrap();
             let loaded = load(&path).unwrap();
             assert_eq!((loaded.name.as_str(), loaded.path), (name, Some(path)));
+            assert_eq!(loaded.text.as_deref(), Some("\u{feff}keikaku 1\r\n"), "exactly what is on disk");
         }
     }
 
@@ -149,7 +208,7 @@ mod tests {
             let path = folder.path().join(name);
             fs::write(&path, GAME_PLANNER).unwrap();
             let loaded = load(&path).unwrap();
-            assert_eq!((loaded.name.as_str(), loaded.path), ("game-planner", None));
+            assert_eq!((loaded.name.as_str(), loaded.path, loaded.text), ("game-planner", None, None));
             assert_eq!(loaded.file, kei::from_eraser("game-planner", GAME_PLANNER));
         }
     }
@@ -163,6 +222,44 @@ mod tests {
         assert_eq!(refused("a.kei", [0xff, 0xfe, 0]), "This file is not text.");
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(load(&folder.path().join("a.kei")).err().unwrap(), "There is no such file.");
+    }
+
+    #[test]
+    fn says_what_became_of_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("plan.kei");
+        let (before, after) = ("keikaku 1\n", "keikaku 1\n\n--- diagram: A\n");
+        // It may be named before it exists.
+        assert_eq!(look_again(&path, None), Outside::Same);
+        let changed = || Outside::Changed { file: kei::read(after).unwrap(), text: after.into() };
+        fs::write(&path, after).unwrap();
+        assert_eq!(look_again(&path, None), changed());
+        assert_eq!(look_again(&path, Some(before)), changed());
+        assert_eq!(look_again(&path, Some(after)), Outside::Same);
+
+        let broken = "keikaku 1\n<<<<<<< HEAD\n";
+        fs::write(&path, broken).unwrap();
+        let reason = "Line 2: This line does not belong to a diagram.".into();
+        assert_eq!(look_again(&path, Some(after)), Outside::Unreadable { reason, text: Some(broken.into()) });
+        assert_eq!(look_again(&path, Some(broken)), Outside::Same, "it says so once");
+        fs::write(&path, [0xff, 0xfe, 0]).unwrap();
+        let reason = "This file is not text.".into();
+        assert_eq!(look_again(&path, Some(after)), Outside::Unreadable { reason, text: None });
+        // An import has a path of its own only after it is saved, so this is no `.kei` file any more.
+        fs::write(&path, GAME_PLANNER).unwrap();
+        assert!(matches!(look_again(&path, Some(after)), Outside::Unreadable { .. }));
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(look_again(&path, Some(after)), Outside::Gone);
+        assert_eq!(look_again(&path, None), Outside::Same);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn understands_the_urls_of_macos() {
+        assert_eq!(from_url("file:///plans/my%20plan%20%C3%A9.kei").unwrap(), Path::new("/plans/my plan é.kei"));
+        assert_eq!(from_url("https://example.com/plan.kei"), None);
+        assert_eq!(from_url("plan.kei"), None);
     }
 
     #[test]

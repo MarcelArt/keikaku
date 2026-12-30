@@ -11,6 +11,7 @@ mod scene;
 mod settings;
 mod theme;
 mod ui;
+mod watch;
 
 use std::path::PathBuf;
 
@@ -19,12 +20,18 @@ use gpui_kit::{App, AppContext as _, TaskExt as _, TitlebarOptions, Window, Wind
 /// The app's identity on every platform. The Linux desktop file and the macOS bundle use it too.
 pub const APP_ID: &str = "art.bangmarcel.keikaku";
 
-const EXAMPLE: &str = include_str!("../assets/samples/example.kei");
-
 fn main() {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut paths = std::env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>();
     // `AllAssets` holds every Lucide icon, because diagrams can name any of them.
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // Files from Finder arrive this way instead of as arguments, at the start and at any time later.
+    let (sender, opened) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        let paths = urls.iter().filter_map(|url| disk::from_url(url)).collect::<Vec<_>>();
+        // Nobody listens any more once the app quits.
+        sender.try_send(paths).ok();
+    });
+    app.run(move |cx| {
         gpui_kit::init(cx);
         ui::init(settings::folder(), cx);
         let options = WindowOptions {
@@ -33,19 +40,28 @@ fn main() {
             app_id: Some(APP_ID.into()),
             ..Default::default()
         };
+        let at_start = opened.clone();
         let open = move |window: &mut Window, cx: &mut App| {
             cx.new(|cx| {
                 let mut shell = ui::Shell::new(window, cx);
-                match path {
-                    Some(path) => shell.open_path(&path, window, cx),
-                    None => {
-                        let example = kei::read(EXAMPLE).expect("a test reads the example");
-                        shell.add_untitled("example", example, window, cx);
-                    }
+                shell.watch_files(window, cx);
+                while let Ok(more) = at_start.try_recv() {
+                    paths.extend(more);
                 }
+                shell.start(&paths, window, cx);
                 shell
             })
         };
-        gpui_kit::open_window(options, cx, open).detach_and_log_err(cx);
+        let window = gpui_kit::open_window(options, cx, open);
+        cx.spawn(async move |cx| {
+            let (window, shell) = window.await?;
+            let shell = shell.downgrade();
+            while let Ok(paths) = opened.recv().await {
+                window
+                    .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.open_named(&paths, window, cx)))??;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
     });
 }

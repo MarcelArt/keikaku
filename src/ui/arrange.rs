@@ -74,8 +74,7 @@ impl History {
         });
     }
 
-    /// Drops the changes of a diagram that is deleted.
-    #[cfg_attr(not(test), expect(dead_code, reason = "step 13 deletes diagrams"))]
+    /// Drops the changes of a diagram that is deleted or removed on reload.
     pub fn forget(&mut self, diagram: DiagramId) {
         for changes in [&mut self.undo, &mut self.redo] {
             changes.retain(|change| change.diagram != diagram);
