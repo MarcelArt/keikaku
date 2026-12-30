@@ -37,6 +37,16 @@ _Avoid_: Placement
 **Arrangement**:
 A diagram's placement and layout together: everything that dragging can change.
 
+**Frame**:
+The outline around a diagram on the canvas, with the diagram's name above it. It is not part of the drawing.
+
+**Camera**:
+Which part of the canvas is on screen, and how large. Panning and zooming change it. It is never saved.
+_Avoid_: Viewport
+
+**Free area**:
+The part of the window that no panel covers. A file opens with all its diagrams in view there.
+
 ### Entity relationship diagrams
 
 **Entity**:

@@ -1,6 +1,6 @@
 # 08 · Canvas
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [05](05-kei-format.md), [07](07-scene.md) · Used by: [09](09-code-editor.md) and every later step with diagrams on screen
 

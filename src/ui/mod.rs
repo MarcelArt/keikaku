@@ -8,7 +8,10 @@ macro_rules! keys {
     };
 }
 
+mod camera;
+mod canvas;
 mod look;
+mod open_file;
 mod theme_menu;
 
 #[cfg(test)]
@@ -20,14 +23,21 @@ use gpui_kit::base::Button;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BoxShadow, Context, Div, FontWeight, Global, KeyBinding, Subscription, TestSupportExt as _, Window, black,
-    div, point, px,
+    App, Bounds, BoxShadow, Context, Div, Entity, FontWeight, Global, KeyBinding, Pixels, Subscription,
+    TestSupportExt as _, Window, black, div, point, px,
 };
 
-use crate::{settings::Settings, theme::Theme};
+use crate::{kei::KeiFile, settings::Settings, theme::Theme};
+use canvas::Canvas;
 use look::Look;
+use open_file::OpenFile;
 
 gpui_kit::actions!(keikaku, [Quit]);
+
+/// Between the panels and the window's edges.
+const EDGE: f32 = 12.;
+/// How wide the code panel is.
+const CODE_WIDTH: f32 = 412.;
 
 /// Every weight that `design/spec.md` uses.
 const FONTS: [&[u8]; 7] = [
@@ -46,7 +56,14 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
     cx.set_global(Config { settings: Settings::load(&folder), folder });
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys([KeyBinding::new(keys!("q"), Quit, None)]);
+    let on_canvas = Some(canvas::CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(keys!("q"), Quit, None),
+        KeyBinding::new(keys!("="), canvas::ZoomIn, on_canvas),
+        KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
+        KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
+        KeyBinding::new(keys!("1"), canvas::ShowAll, on_canvas),
+    ]);
 }
 
 /// The settings in use, and the folder they are kept in.
@@ -70,19 +87,28 @@ impl Config {
 
 /// The view that fills the window.
 pub struct Shell {
+    canvas: Entity<Canvas>,
     /// Follows the system's change between light and dark for as long as it is kept.
     _system: Subscription,
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Shows `file`. Its `path` is `None` if it is not on disk.
+    pub fn new(
+        name: String,
+        path: Option<PathBuf>,
+        file: KeiFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mode = cx.global::<Config>().settings.mode;
         Look::set(Rc::new(Theme::default()), mode, window.appearance(), cx);
         let system = window.observe_window_appearance(|window, cx| {
             let look = cx.global::<Look>();
             Look::set(look.theme.clone(), look.mode, window.appearance(), cx);
         });
-        Self { _system: system }
+        let file = cx.new(|cx| OpenFile::open(name, path, file, window, cx));
+        Self { canvas: cx.new(|cx| Canvas::new(file, window, cx)), _system: system }
     }
 }
 
@@ -95,12 +121,25 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
             .text_color(theme.foreground)
-            .child(div().size_full().bg(theme.background).id("canvas").test_support())
+            .child(self.canvas.clone())
             .child(
-                floating(div(), cx).left(px(12.)).top(px(62.)).bottom(px(12.)).w(px(412.)).id("code").test_support(),
+                floating(div(), cx)
+                    .left(px(EDGE))
+                    .top(px(62.))
+                    .bottom(px(EDGE))
+                    .w(px(CODE_WIDTH))
+                    .id("code")
+                    .test_support(),
             )
             .child(theme_menu::panel(window, cx))
     }
+}
+
+/// The part of the window that no panel covers.
+fn free_area(window: &Window) -> Bounds<f32> {
+    let window = window.viewport_size().map(Pixels::as_f32);
+    let start = point(EDGE + CODE_WIDTH + EDGE, 54.);
+    Bounds::from_corners(start, point(window.width - EDGE, window.height - 58.))
 }
 
 /// Gives `panel` the look of everything that floats on the canvas, and keeps the mouse from

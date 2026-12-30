@@ -41,6 +41,7 @@ const LAYOUT: &str = "--- layout: ";
 /// What every line that starts a section begins with.
 const SECTION: &str = "--- ";
 
+#[cfg_attr(not(test), expect(dead_code, reason = "step 10 saves files"))]
 pub fn write(file: &KeiFile) -> String {
     let mut out = format!("{HEADER}\n");
     for diagram in &file.diagrams {
@@ -119,6 +120,7 @@ pub fn read(text: &str) -> Result<KeiFile, ReadError> {
 }
 
 /// One diagram with this name and code, at the origin, with an automatic layout.
+#[cfg_attr(not(test), expect(dead_code, reason = "step 10 opens such files"))]
 pub fn from_eraser(name: &str, code: &str) -> KeiFile {
     KeiFile { diagrams: vec![Diagram { name: name.into(), code: plain(code), ..Default::default() }] }
 }

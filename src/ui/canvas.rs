@@ -1,0 +1,501 @@
+//! The canvas: paints the diagrams of a file, and pans, zooms and selects.
+
+use std::{rc::Rc, sync::LazyLock, time::Instant};
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, BorderStyle, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, Size,
+    Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad, transparent_black,
+};
+
+use super::{
+    camera::Camera,
+    free_area,
+    look::{self, hsla},
+    open_file::{DiagramId, NAME, OpenFile},
+};
+use crate::scene::{Font, Scene, Shape};
+
+gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll]);
+
+/// Where the canvas's shortcuts apply.
+pub const CONTEXT: &str = "Canvas";
+
+/// How much one press of a shortcut zooms in. Zooming out undoes it.
+const ZOOM_STEP: f32 = 1.25;
+/// How many pixels of scrolling zoom by a factor of e.
+const ZOOM_SCROLL: f32 = 300.;
+
+const FRAME_RADIUS: f32 = 18.;
+/// The frame's border in pixels, at every zoom.
+const FRAME_BORDER: f32 = 1.5;
+const SELECTED_FRAME_BORDER: f32 = 2.;
+
+/// Text that would be smaller, in pixels, is left out.
+const SMALLEST_TEXT: f32 = 3.;
+/// Text grows in steps of 2% while zooming. GPUI draws every letter anew for each size, and keeps
+/// them all, so a size for every frame would be slow and fill the memory.
+const TEXT_STEP: f32 = 0.02;
+
+/// Whether to print how long painting takes.
+static TIMINGS: LazyLock<bool> = LazyLock::new(|| std::env::var_os("KEIKAKU_TIMINGS").is_some());
+
+pub struct Canvas {
+    pub file: Entity<OpenFile>,
+    focus: FocusHandle,
+    /// The drag that pans, if there is one.
+    pan: Option<Pan>,
+    /// Whether the Space key is held, so that a drag pans wherever it starts.
+    space: bool,
+    _subscriptions: [Subscription; 3],
+}
+
+struct Pan {
+    button: MouseButton,
+    /// Where the pointer was last.
+    pointer: Point<f32>,
+}
+
+impl Canvas {
+    pub fn new(file: Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let subscriptions = [
+            cx.observe(&file, |_, _, cx| cx.notify()),
+            // Without the focus, nobody would tell that the key was released.
+            cx.on_blur(&focus, window, |canvas, _, _| canvas.space = false),
+            // Some systems only decide how large the window is after it has opened.
+            cx.observe_window_bounds(window, |canvas, window, cx| {
+                if canvas.file.read(cx).fitted {
+                    canvas.show_all(window, cx);
+                }
+            }),
+        ];
+        // The shortcuts work from the start.
+        focus.focus(window, cx);
+        Self { file, focus, pan: None, space: false, _subscriptions: subscriptions }
+    }
+
+    fn move_camera(&self, cx: &mut Context<Self>, change: impl FnOnce(Camera) -> Camera) {
+        self.file.update(cx, |file, cx| {
+            file.camera = change(file.camera);
+            file.fitted = false;
+            cx.notify();
+        });
+    }
+
+    fn show_all(&self, window: &Window, cx: &mut Context<Self>) {
+        self.file.update(cx, |file, cx| {
+            file.fit(free_area(window));
+            cx.notify();
+        });
+    }
+
+    /// Zooms around the middle of the free area.
+    fn zoom(&self, window: &Window, cx: &mut Context<Self>, zoom: impl FnOnce(f32) -> f32) {
+        let middle = free_area(window).center();
+        self.move_camera(cx, |camera| camera.zoom_to(middle, zoom(camera.zoom)));
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let pointer = event.position.map(Pixels::as_f32);
+        let file = self.file.read(cx);
+        match hit(file, file.camera.to_canvas(pointer)) {
+            Hit::Entity(diagram, _) | Hit::Diagram(diagram) if event.button == MouseButton::Left && !self.space => {
+                self.file.update(cx, |file, cx| {
+                    file.selected = Some(diagram);
+                    cx.notify();
+                });
+            }
+            _ => self.pan = Some(Pan { button: event.button, pointer }),
+        }
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(pan) = &mut self.pan else { return };
+        // The button may have been released where the window did not notice.
+        if event.pressed_button != Some(pan.button) {
+            self.pan = None;
+            return;
+        }
+        let pointer = event.position.map(Pixels::as_f32);
+        let by = pointer - std::mem::replace(&mut pan.pointer, pointer);
+        self.move_camera(cx, |camera| Camera { pan: camera.pan + by, ..camera });
+    }
+
+    fn release(&mut self, event: &MouseUpEvent) {
+        self.pan.take_if(|pan| pan.button == event.button);
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mut by = event.delta.pixel_delta(window.line_height()).map(Pixels::as_f32);
+        if event.modifiers.secondary(cx) {
+            let pointer = event.position.map(Pixels::as_f32);
+            return self.move_camera(cx, |camera| camera.zoom_at(pointer, (by.y / ZOOM_SCROLL).exp()));
+        }
+        // Some systems turn the wheel sideways themselves while Shift is held.
+        if event.modifiers.shift && by.x == 0. {
+            by = point(by.y, 0.);
+        }
+        self.move_camera(cx, |camera| Camera { pan: camera.pan + by, ..camera });
+    }
+
+    fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_camera(cx, |camera| camera.zoom_at(event.position.map(Pixels::as_f32), 1. + event.delta));
+    }
+}
+
+impl Render for Canvas {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let press = |canvas: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+            canvas.press(event, cx);
+        };
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .id("canvas")
+            .test_support()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|canvas, _: &ZoomIn, window, cx| canvas.zoom(window, cx, |zoom| zoom * ZOOM_STEP)))
+            .on_action(cx.listener(|canvas, _: &ZoomOut, window, cx| canvas.zoom(window, cx, |zoom| zoom / ZOOM_STEP)))
+            .on_action(cx.listener(|canvas, _: &ActualSize, window, cx| canvas.zoom(window, cx, |_| 1.)))
+            .on_action(cx.listener(|canvas, _: &ShowAll, window, cx| canvas.show_all(window, cx)))
+            .on_key_down(cx.listener(|canvas, event: &KeyDownEvent, _, _| {
+                canvas.space |= event.keystroke.key == "space";
+            }))
+            .on_key_up(cx.listener(|canvas, event: &KeyUpEvent, _, _| {
+                canvas.space &= event.keystroke.key != "space";
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(Self::pinch))
+            .child(drawing(self.file.read(cx), cx.entity(), cx))
+    }
+}
+
+/// Everything on the canvas. It also follows the pointer, because a drag may lead over a panel.
+fn drawing(file: &OpenFile, view: Entity<Canvas>, cx: &App) -> impl IntoElement + use<> {
+    let camera = file.camera;
+    let theme = cx.theme();
+    let diagrams = file.diagrams.iter().map(|diagram| {
+        let selected = file.selected == Some(diagram.id);
+        let frame = Frame {
+            bounds: diagram.frame(),
+            border: if selected { (theme.ring, SELECTED_FRAME_BORDER) } else { (theme.border, FRAME_BORDER) },
+            name: diagram.name.clone(),
+            name_at: diagram.name_at(),
+            font: if selected { Font::TextBold } else { Font::TextSemiBold },
+            colour: if selected { theme.foreground } else { theme.muted_foreground },
+        };
+        // The drawing has its own origin, which is the diagram's placement.
+        let camera = Camera { pan: camera.to_screen(diagram.placement), ..camera };
+        (frame, diagram.scene.clone(), camera)
+    });
+    let diagrams = diagrams.collect::<Vec<(Frame, Rc<Scene>, Camera)>>();
+
+    let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+        let start = Instant::now();
+        for (frame, scene, drawing) in diagrams {
+            Painter::new(camera, bounds, window, cx).frame(&frame);
+            Painter::new(drawing, bounds, window, cx).scene(&scene);
+        }
+        if *TIMINGS {
+            eprintln!("Painted in {:.2} ms at {:.0}%", start.elapsed().as_secs_f64() * 1000., camera.zoom * 100.);
+        }
+
+        window.on_mouse_event({
+            let view = view.clone();
+            move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    view.update(cx, |canvas, cx| canvas.drag(event, cx));
+                }
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                view.update(cx, |canvas, _| canvas.release(event));
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).size_full()
+}
+
+/// The frame of a diagram and the name above it, in canvas units except for the border's width.
+struct Frame {
+    bounds: Bounds<f32>,
+    border: (Hsla, f32),
+    name: String,
+    name_at: Point<f32>,
+    font: Font,
+    colour: Hsla,
+}
+
+/// Paints what `camera` shows. All positions and sizes it takes are in canvas units.
+struct Painter<'a> {
+    camera: Camera,
+    /// The part of the canvas that is on screen.
+    visible: Bounds<f32>,
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+impl<'a> Painter<'a> {
+    fn new(camera: Camera, on_screen: Bounds<Pixels>, window: &'a mut Window, cx: &'a mut App) -> Self {
+        let on_screen = on_screen.map(Pixels::as_f32);
+        let visible =
+            Bounds::from_corners(camera.to_canvas(on_screen.origin), camera.to_canvas(on_screen.bottom_right()));
+        Self { camera, visible, window, cx }
+    }
+
+    fn at(&self, at: Point<f32>) -> Point<Pixels> {
+        self.camera.to_screen(at).map(px)
+    }
+
+    fn bounds(&self, bounds: Bounds<f32>) -> Bounds<Pixels> {
+        Bounds::from_corners(self.at(bounds.origin), self.at(bounds.bottom_right()))
+    }
+
+    fn length(&self, length: f32) -> Pixels {
+        px(length * self.camera.zoom)
+    }
+
+    fn frame(&mut self, frame: &Frame) {
+        if self.visible.intersects(&frame.bounds) {
+            let (colour, width) = frame.border;
+            let (bounds, radius) = (self.bounds(frame.bounds), self.length(FRAME_RADIUS));
+            self.window.paint_quad(quad(bounds, radius, transparent_black(), px(width), colour, BorderStyle::Solid));
+        }
+        self.text(frame.name_at, &frame.name, frame.font, NAME, frame.colour);
+    }
+
+    /// Paints a drawing in as few layers as possible, because GPUI has to work out where each one
+    /// goes in the drawing order.
+    fn scene(&mut self, scene: &Scene) {
+        let (camera, visible) = (self.camera, self.visible);
+        for shapes in layers(&scene.shapes) {
+            let cx = &mut *self.cx;
+            self.window.paint_layer(|window| {
+                let mut painter = Painter { camera, visible, window, cx };
+                shapes.iter().for_each(|shape| painter.shape(shape));
+            });
+        }
+    }
+
+    fn shape(&mut self, shape: &Shape) {
+        match shape {
+            Shape::Box { bounds, radius, fill, border, dashed } => {
+                if self.visible.intersects(bounds) {
+                    let fill = fill.map_or(transparent_black(), hsla);
+                    let (colour, width) = border.map_or((transparent_black(), 0.), |(hex, width)| (hsla(hex), width));
+                    let style = if *dashed { BorderStyle::Dashed } else { BorderStyle::Solid };
+                    let (bounds, radius, width) = (self.bounds(*bounds), self.length(*radius), self.length(width));
+                    self.window.paint_quad(quad(bounds, radius, fill, width, colour, style));
+                }
+            }
+            Shape::Line { points, radius, colour, width } => self.line(points, *radius, hsla(*colour), *width),
+            Shape::Text { at, text, font, size, colour } => self.text(*at, text, *font, *size, hsla(*colour)),
+            Shape::Icon { bounds, name, colour } => {
+                if self.visible.intersects(bounds) {
+                    let (bounds, path) = (self.bounds(*bounds), format!("icons/{name}.svg"));
+                    let whole = TransformationMatrix::unit();
+                    self.window.paint_svg(bounds, path.into(), None, whole, hsla(*colour), self.cx).ok();
+                }
+            }
+        }
+    }
+
+    fn line(&mut self, points: &[Point<f32>], radius: f32, colour: Hsla, width: f32) {
+        let around = points.iter().map(|&at| Bounds::new(at, Size::default())).reduce(|all, next| all.union(&next));
+        if !around.is_some_and(|around| self.visible.intersects(&around.dilate(width))) {
+            return;
+        }
+        let mut path = PathBuilder::stroke(self.length(width));
+        path.move_to(self.at(points[0]));
+        for corner in points.windows(3) {
+            if radius > 0. {
+                path.line_to(self.at(towards(corner[1], corner[0], radius)));
+                path.curve_to(self.at(towards(corner[1], corner[2], radius)), self.at(corner[1]));
+            } else {
+                path.line_to(self.at(corner[1]));
+            }
+        }
+        path.line_to(self.at(points[points.len() - 1]));
+        if let Ok(path) = path.build() {
+            self.window.paint_path(path, colour);
+        }
+    }
+
+    fn text(&mut self, at: Point<f32>, text: &str, font: Font, size: f32, colour: Hsla) {
+        // No letter is wider than the text size, and one byte is at most one letter.
+        let around = Bounds::new(point(at.x, at.y - size), Size::new(text.len() as f32 * size, 1.5 * size));
+        let on_screen = px(size * text_zoom(self.camera.zoom));
+        if on_screen < px(SMALLEST_TEXT) || !self.visible.intersects(&around) {
+            return;
+        }
+        let run = look::text_run(text, look::font(font), colour);
+        let line = self.window.text_system().shape_line(text.to_string().into(), on_screen, &[run], None);
+        // `ShapedLine::paint` would put every text into a layer of its own.
+        let start = self.at(at);
+        for run in &line.runs {
+            for glyph in run.glyphs.iter() {
+                let at = start + glyph.position;
+                if glyph.is_emoji {
+                    self.window.paint_emoji(at, run.font_id, glyph.id, on_screen).ok();
+                } else {
+                    self.window.paint_glyph(at, run.font_id, glyph.id, on_screen, colour).ok();
+                }
+            }
+        }
+    }
+}
+
+/// The zoom for text: the closest step to `zoom`. At 100%, it is exact.
+fn text_zoom(zoom: f32) -> f32 {
+    ((zoom.ln() / TEXT_STEP).round() * TEXT_STEP).exp()
+}
+
+/// Splits `shapes` into runs that GPUI may paint as one layer. It draws the boxes of a layer first,
+/// then its lines, and then text and icons, so each run has to be in that order already.
+fn layers(shapes: &[Shape]) -> impl Iterator<Item = &[Shape]> {
+    let kind = |shape: &Shape| match shape {
+        Shape::Box { .. } => 0,
+        Shape::Line { .. } => 1,
+        Shape::Text { .. } | Shape::Icon { .. } => 2,
+    };
+    shapes.chunk_by(move |shape, next| kind(shape) <= kind(next))
+}
+
+/// The point `distance` away from `from`, on the way to `to`.
+fn towards(from: Point<f32>, to: Point<f32>, distance: f32) -> Point<f32> {
+    let way = to - from;
+    from + way * (distance / way.x.hypot(way.y))
+}
+
+/// What is under the pointer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    /// An entity, by its index in `Erd::entities`.
+    Entity(DiagramId, usize),
+    /// A diagram's frame or name, or anything inside the frame that is not an entity.
+    Diagram(DiagramId),
+    Nothing,
+}
+
+/// What is at a point of the canvas. Later diagrams and entities lie on top.
+pub fn hit(file: &OpenFile, at: Point<f32>) -> Hit {
+    let hit = file.diagrams.iter().rev().find_map(|diagram| {
+        let inside = at - diagram.placement;
+        if let Some(entity) = diagram.scene.entities.iter().rposition(|entity| entity.contains(&inside)) {
+            return Some(Hit::Entity(diagram.id, entity));
+        }
+        let on_diagram = diagram.frame().contains(&at) || file.name_area(diagram).contains(&at);
+        on_diagram.then_some(Hit::Diagram(diagram.id))
+    });
+    hit.unwrap_or(Hit::Nothing)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui_kit::{Point, point};
+
+    use super::{Hit, hit, layers, text_zoom, towards};
+    use crate::{
+        kei::{Diagram, KeiFile, Positions},
+        scene::{Font, Measure, Shape},
+        theme::Theme,
+        ui::open_file::{DiagramId, OpenFile},
+    };
+
+    /// Every letter is half as wide as the text is high.
+    struct Letters;
+
+    impl Measure for Letters {
+        fn width(&self, text: &str, _: Font, size: f32) -> f32 {
+            text.chars().count() as f32 * size / 2.
+        }
+    }
+
+    /// Two entities of 40 × 40, `a` at the placement and `bb` 100 units to the right of it.
+    fn diagram(name: &str, placement: Point<f32>) -> Diagram {
+        let manual = Positions::from([("aa".to_string(), point(0., 0.)), ("bb".to_string(), point(100., 0.))]);
+        Diagram { name: name.into(), code: "aa {}\nbb {}\n".into(), placement, manual: Some(manual) }
+    }
+
+    fn open(diagrams: Vec<Diagram>) -> OpenFile {
+        let palette = Theme::default().light.unwrap();
+        OpenFile::new("test.kei".into(), None, KeiFile { diagrams }, &palette, Rc::new(Letters))
+    }
+
+    #[test]
+    fn hits_entities_frames_and_names() {
+        let (first, second) = (DiagramId(0), DiagramId(1));
+        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(1000., 500.))]);
+        assert_eq!(file.selected, Some(first));
+        for (at, expected) in [
+            (point(20., 20.), Hit::Entity(first, 0)),
+            (point(120., 20.), Hit::Entity(first, 1)),
+            (point(1120., 520.), Hit::Entity(second, 1)),
+            // Between the entities, and at the edges of the frame, which is 21 units outside of them.
+            (point(70., 20.), Hit::Diagram(first)),
+            (point(-20., -20.), Hit::Diagram(first)),
+            (point(160., 60.), Hit::Diagram(first)),
+            (point(162., 20.), Hit::Nothing),
+            (point(70., 62.), Hit::Nothing),
+            // The name starts 4 units from the frame's corner, and is 37.5 units wide.
+            (point(-16., -44.), Hit::Diagram(first)),
+            (point(20., -22.), Hit::Diagram(first)),
+            (point(21., -30.), Hit::Nothing),
+            (point(-16., -46.), Hit::Nothing),
+            (point(500., 250.), Hit::Nothing),
+        ] {
+            assert_eq!(hit(&file, at), expected, "{at:?}");
+        }
+        assert_eq!(hit(&open(vec![]), point(0., 0.)), Hit::Nothing);
+    }
+
+    #[test]
+    fn the_later_diagram_is_on_top() {
+        let (first, second) = (DiagramId(0), DiagramId(1));
+        let file = open(vec![diagram("First", point(0., 0.)), diagram("Second", point(60., 0.))]);
+        // Here the first has `bb`, but the second has nothing except its frame.
+        assert_eq!(hit(&file, point(110., 20.)), Hit::Diagram(second));
+        assert_eq!(hit(&file, point(80., 20.)), Hit::Entity(second, 0));
+        assert_eq!(hit(&file, point(20., 20.)), Hit::Entity(first, 0));
+    }
+
+    #[test]
+    fn text_is_as_large_as_the_zoom_asks_for() {
+        assert_eq!(text_zoom(1.), 1.);
+        for zoom in [0.1, 0.25, 0.333, 0.8, 1.004, 1.25, 4.] {
+            assert!((text_zoom(zoom) / zoom - 1.).abs() < 0.0101, "{zoom}");
+        }
+        // Zooming in and out again returns to the same size, although the zoom itself is not exact.
+        assert_eq!(text_zoom(0.7 * 1.25 * 1.25 / 1.25 / 1.25), text_zoom(0.7));
+    }
+
+    #[test]
+    fn layers_keep_the_painting_order() {
+        let code = "title Billing\nusers [icon: user, color: red, colorMode: bold] {\n  id uuid pk\n}\nteams {}\nusers > teams\n";
+        let file = open(vec![Diagram { name: "First".into(), code: code.into(), ..Default::default() }]);
+        let shapes = &file.diagrams[0].scene.shapes;
+        let layers = layers(shapes).collect::<Vec<_>>();
+        // The lines, `users`, and `teams` together with the title.
+        assert_eq!(layers.iter().map(|shapes| shapes.len()).collect::<Vec<_>>(), [3, 8, 3]);
+        assert_eq!(layers.concat(), *shapes);
+        assert!(matches!(
+            layers[1][..4],
+            [Shape::Box { .. }, Shape::Box { .. }, Shape::Box { .. }, Shape::Icon { .. }]
+        ));
+    }
+
+    #[test]
+    fn corners_start_at_their_radius() {
+        assert_eq!(towards(point(10., 10.), point(10., -90.), 9.), point(10., 1.));
+        assert_eq!(towards(point(0., 0.), point(30., 40.), 5.), point(3., 4.));
+    }
+}

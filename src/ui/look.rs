@@ -3,11 +3,15 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme as KitTheme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, WindowAppearance};
+use gpui_kit::{App, FontWeight, Global, Hsla, TextRun, WindowAppearance, rgb};
 use serde_json::json;
 
 use crate::colour::Hex;
+use crate::scene;
 use crate::theme::{Mode, Palette, Theme};
+
+const TEXT_FONT: &str = "Hanken Grotesk";
+const MONO_FONT: &str = "Geist Mono";
 
 /// The theme in use. Everything the kit does not colour by itself takes its colours from `palette`.
 pub struct Look {
@@ -114,8 +118,8 @@ fn kit_config(palette: &Palette, dark: bool) -> Rc<ThemeConfig> {
     let quiet = json!({ "color": muted, "font_weight": 400 });
     let config = json!({
         "mode": if dark { ThemeMode::Dark } else { ThemeMode::Light },
-        "font.family": "Hanken Grotesk",
-        "mono_font.family": "Geist Mono",
+        "font.family": TEXT_FONT,
+        "mono_font.family": MONO_FONT,
         "mono_font.size": 14,
         "radius": 7,
         "radius.lg": 11,
@@ -145,4 +149,25 @@ fn kit_config(palette: &Palette, dark: bool) -> Rc<ThemeConfig> {
 /// `colour` with the given opacity, as the kit reads it.
 fn see_through(colour: Hex, opacity: f32) -> String {
     format!("{colour}{:02x}", (opacity * 255.).round() as u8)
+}
+
+/// `hex` as GPUI takes it.
+pub fn hsla(hex: Hex) -> Hsla {
+    rgb(hex.0).into()
+}
+
+/// The font that a scene asks for.
+pub fn font(font: scene::Font) -> gpui_kit::Font {
+    let (family, weight) = match font {
+        scene::Font::Text => (TEXT_FONT, FontWeight::NORMAL),
+        scene::Font::TextSemiBold => (TEXT_FONT, FontWeight::SEMIBOLD),
+        scene::Font::TextBold => (TEXT_FONT, FontWeight::BOLD),
+        scene::Font::Mono => (MONO_FONT, FontWeight::NORMAL),
+    };
+    gpui_kit::Font { weight, ..gpui_kit::font(family) }
+}
+
+/// All of `text` in one font and colour.
+pub fn text_run(text: &str, font: gpui_kit::Font, colour: Hsla) -> TextRun {
+    TextRun { len: text.len(), font, color: colour, background_color: None, underline: None, strikethrough: None }
 }

@@ -13,8 +13,9 @@ Keikaku: a local, native desktop app (Rust, edition 2024) for drawing diagrams b
 
 ## Commands
 
-- `cargo run` builds and opens the app.
+- `cargo run` builds and opens the app with the example. `cargo run -- <path>` opens a `.kei` file.
 - `cargo test`, or `cargo test <name>` for one test. Test builds turn on gpui-kit's `test-support` feature, so the first one recompiles the GPUI stack.
+- To see how fast the canvas is, write a file with 300 entities with `cargo test write_large_sample -- --ignored`, then open it with `KEIKAKU_TIMINGS=1 cargo run --release -- target/large.kei`. That prints the time each frame takes to paint.
 - `cargo clippy --all-targets` must add no warnings. CI treats them as errors.
 - To look at the running app on this machine (KDE on Wayland): `spectacle -b -a -n -o out.png` captures the active window. Clicks cannot be automated there, so cover interactions with UI tests.
 
@@ -24,7 +25,7 @@ CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, Windows and 
 
 The core is pure and the interface is thin. `colour`, `theme`, `settings`, `kei`, `diagram_kind`, `erd`, `layout`, `route` and `scene`, and the planned module `export`, know nothing about windows and are tested with plain `#[test]`. Only `src/ui/` holds state and handles input. The plan's "Shared decisions" show how they fit together.
 
-- `src/main.rs` opens the window. `APP_ID` is the app's identity on every platform; keep the desktop file and the macOS bundle equal to it.
+- `src/main.rs` reads the file named on the command line, or else the example, and opens the window. `APP_ID` is the app's identity on every platform; keep the desktop file and the macOS bundle equal to it.
 - `src/colour.rs` has `Hex`, `NamedColour` and `Colour`, with mixing and contrast. `src/theme.rs` has `Palette`, `Theme` and `Mode`. The default theme is `themes/keikaku.json`.
 - `src/settings.rs` reads and writes `settings.json` in the config folder. In the interface, change settings with `Config::change`, which also saves them.
 - `src/kei.rs` is the `.kei` format: `read`, `write` and `from_eraser`. It works on text and never touches the disk. Whatever `write` makes, `read` must give back equal, so change both together and extend `round_trips`.
@@ -33,11 +34,14 @@ The core is pure and the interface is thin. `colour`, `theme`, `settings`, `kei`
 - `src/layout.rs` says where entities go: `layout::positions` for a whole diagram, automatic or arranged by hand, and `free_spot` for one more box. Only `arrange` calls `elkrs`, and it falls back to plain rows if that fails or panics, so a profile with `panic = "abort"` would break it.
 - `src/route.rs` has `route`, the corners of a relationship's line. Its first box is the "one" side of the pair from `layout::pairs`.
 - `src/scene.rs` turns an `Erd`, its positions and a palette into a `Scene`, a flat list of `Shape`s. Every rule about how a diagram looks is here, so whatever paints a scene makes no decisions of its own. `sizes` and `build` both take an entity's measures from `Metrics::of`, so they agree. Text is measured through `Measure`, never with a window.
+- `src/ui/open_file.rs` has `OpenFile`, the state of one open file, and its `OpenDiagram`s. `OpenDiagram::rebuild` goes from the code to the scene. `redraw` only makes the scene again, which is all that a change of theme needs. Text is measured with `WindowMeasure` here, and with a fixed width per letter in tests.
+- `src/ui/camera.rs` has `Camera`, the arithmetic of panning and zooming. It uses plain `f32` points, measured from the window's corner.
+- `src/ui/canvas.rs` has `Canvas`, the view that paints an `OpenFile` and changes its camera and selection. `Painter` paints one `Shape` at a time and skips what is not on screen. It rounds text sizes to steps of the zoom, because GPUI draws and keeps every letter for every size it is asked for. `hit` says what is at a point. A drag is followed by listeners on the whole window, because it may lead over a panel.
 - `src/ui/look.rs` has the global `Look`. `Look::set` is the only place that touches the kit's theme. Diagram colours come from `cx.global::<Look>().palette`, and all others from `cx.theme()`. A colour of the kit that looks wrong is missing in `kit_config`.
-- `src/ui/mod.rs` has `Shell`, the view that fills the window. The canvas fills the window, and everything else is a panel that floats on it. Make every such panel with `floating`, which gives it the common look and keeps the mouse from reaching the canvas below. Make the buttons in panels and menus with `button`, which adds the common hover and the outline for the Tab key.
+- `src/ui/mod.rs` has `Shell`, the view that fills the window. The canvas fills the window, and everything else is a panel that floats on it. `free_area` says what the panels leave, so change it together with them. Make every such panel with `floating`, which gives it the common look and keeps the mouse from reaching the canvas below. Make the buttons in panels and menus with `button`, which adds the common hover and the outline for the Tab key.
 - `src/ui/theme_menu.rs` has the panel at the top right with the Mode menu.
-- Shortcuts are bound in `ui::init` with the `keys!` macro, which gives Cmd on macOS and Ctrl elsewhere.
-- `src/ui/tests.rs` drives the real window on a headless screen. `open` opens it with a temporary config folder, `open_with` starts from given settings, and `saved` reads what the next start would find.
+- Shortcuts are bound in `ui::init` with the `keys!` macro, which gives Cmd on macOS and Ctrl elsewhere. Those of the canvas apply in the key context `canvas::CONTEXT`, so only while the canvas has the focus.
+- `src/ui/tests.rs` drives the real window on a headless screen. `open` opens it with the example and a temporary config folder, `open_with` starts from given settings, `open_file` shows another file, and `saved` reads what the next start would find.
 - Code that only a later step uses carries `#[cfg_attr(not(test), expect(dead_code, ..))]`. Clippy asks to remove the attribute once something uses it.
 
 ## gpui-kit
