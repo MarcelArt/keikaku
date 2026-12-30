@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// Only the tests use it so far. Step 08 opens files, and then has to remove this attribute.
+#[cfg_attr(not(test), expect(dead_code))]
+mod kei;
 mod ui;
 
 use gpui_kit::{AppContext as _, TaskExt as _, TitlebarOptions, WindowOptions, px, size};

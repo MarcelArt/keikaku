@@ -25,6 +25,7 @@ CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, Windows and 
 The core is pure and the interface is thin. The planned modules `colour`, `erd`, `kei`, `layout`, `route`, `scene` and `export` know nothing about windows and are tested with plain `#[test]`. Only `src/ui/` holds state and handles input. The plan's "Shared decisions" show how they fit together.
 
 - `src/main.rs` opens the window. `APP_ID` is the app's identity on every platform; keep the desktop file and the macOS bundle equal to it.
+- `src/kei.rs` is the `.kei` format: `read`, `write` and `from_eraser`. It works on text and never touches the disk. Whatever `write` makes, `read` must give back equal, so change both together and extend `round_trips`.
 - `src/ui/mod.rs` has `Shell`, the view that fills the window. The canvas fills the window, and everything else is a panel that floats on it. Make every such panel with `floating`, which gives it the common look and keeps the mouse from reaching the canvas below.
 - Shortcuts are bound in `ui::init` with the `keys!` macro, which gives Cmd on macOS and Ctrl elsewhere.
 - `src/ui/tests.rs` drives the real window on a headless screen. `open` opens it.

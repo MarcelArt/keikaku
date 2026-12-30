@@ -1,6 +1,6 @@
 # 05 · The `.kei` format
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [02](02-foundation.md) · Used by: [08](08-canvas.md), [10](10-tabs-and-saving.md), [12](12-arranging.md)
 
