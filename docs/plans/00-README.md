@@ -18,7 +18,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 |---|---|---|---|---|
 | 01 | ✅ Done | [Window design and default theme](01-window-design.md) | The approved design in light and dark: [spec](../../design/spec.md), [mock-up](../../design/keikaku.html), [states](../../design/states.html) | – |
 | 02 | ✅ Done | [Foundation](02-foundation.md) | The project builds, opens an empty window and has UI tests | – |
-| 03 | To do | [Theme core](03-theme-core.md) | The window uses the default theme and switches between System, Light and Dark | 01, 02 |
+| 03 | ✅ Done | [Theme core](03-theme-core.md) | The window uses the default theme and switches between System, Light and Dark | 01, 02 |
 | 04 | To do | [ERD parser](04-erd-parser.md) | Your existing `.eraserdiagram` files parse without problems, in tests | 02, 03 |
 | 05 | ✅ Done | [The `.kei` format](05-kei-format.md) | Files with several diagrams survive a round trip, in tests | 02 |
 | 06 | To do | [Layout and routing](06-layout-and-routing.md) | Entities are arranged without overlap and lines find their way, in tests | 04 |

@@ -1,0 +1,148 @@
+//! Applies a theme to the app.
+
+use std::rc::Rc;
+
+use gpui_kit::component::{Theme as KitTheme, ThemeConfig, ThemeMode};
+use gpui_kit::{App, Global, WindowAppearance};
+use serde_json::json;
+
+use crate::colour::Hex;
+use crate::theme::{Mode, Palette, Theme};
+
+/// The theme in use. Everything the kit does not colour by itself takes its colours from `palette`.
+pub struct Look {
+    pub theme: Rc<Theme>,
+    pub mode: Mode,
+    pub palette: Palette,
+}
+
+impl Global for Look {}
+
+impl Look {
+    /// Colours every window. `system` decides the variant in Mode System.
+    pub fn set(theme: Rc<Theme>, mode: Mode, system: WindowAppearance, cx: &mut App) {
+        let dark = match mode {
+            Mode::System => ThemeMode::from(system).is_dark(),
+            Mode::Light => false,
+            Mode::Dark => true,
+        };
+        let (palette, dark) = theme.variant(dark);
+        let palette = palette.clone();
+        let config = kit_config(&palette, dark);
+        cx.set_global(Look { theme, mode, palette });
+        // The kit keeps one theme per mode. Only the one in use matters here.
+        KitTheme::update(cx, |kit| if dark { kit.dark_theme = config } else { kit.light_theme = config });
+        KitTheme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        cx.refresh_windows();
+    }
+}
+
+/// The kit's theme for `palette`. What is missing here falls back to the kit's own grey, or is
+/// worked out from a colour that is here.
+fn kit_config(palette: &Palette, dark: bool) -> Rc<ThemeConfig> {
+    let Palette { background, panel, border, text, muted, accent, red, .. } = palette;
+    let soft = panel.mix(*text, 0.07);
+    let pressed = panel.mix(*text, 0.13);
+    let colours = json!({
+        "background": background,
+        "foreground": text,
+        "border": border,
+        "ring": accent,
+        "caret": text,
+        "selection.background": see_through(*accent, 0.28),
+        "overlay": see_through(*background, 0.65),
+        "muted.background": soft,
+        "muted.foreground": muted,
+        "accent.background": soft,
+        "accent.foreground": text,
+        "popover.background": panel,
+        "popover.foreground": text,
+    });
+    let buttons = json!({
+        "primary.background": accent,
+        "primary.foreground": palette.on(*accent),
+        "secondary.background": soft,
+        "secondary.hover.background": pressed,
+        "secondary.active.background": pressed,
+        "secondary.foreground": text,
+        "button.background": soft,
+        "button.hover.background": pressed,
+        "button.active.background": pressed,
+        "button.foreground": text,
+    });
+    let lists = json!({
+        "list.background": panel,
+        "list.hover.background": soft,
+        // The kit makes this one see-through at 20% at most. On a panel it equals `soft`.
+        "list.active.background": see_through(*text, 0.07),
+        "list.active.border": border,
+        "list.highlight.foreground": text,
+        "tab_bar.background": panel,
+        "tab.background": panel,
+        "tab.foreground": muted,
+        "tab.active.background": accent,
+        "tab.active.foreground": palette.on(*accent),
+        "scrollbar.background": see_through(*panel, 0.),
+        "scrollbar.thumb.background": border,
+        "scrollbar.thumb.hover.background": muted,
+    });
+    // Only mistakes have a colour of their own. Good news and warnings look like any other text.
+    let messages = json!({
+        "danger.background": red,
+        "danger.foreground": palette.on(*red),
+        "success.background": text,
+        "success.foreground": palette.on(*text),
+        "info.background": text,
+        "info.foreground": palette.on(*text),
+        "warning.background": text,
+        "warning.foreground": palette.on(*text),
+        "base.red": red,
+        "base.yellow": palette.yellow,
+        "base.green": palette.green,
+        "base.cyan": palette.teal,
+        "base.blue": palette.blue,
+        "base.magenta": palette.purple,
+    });
+    let colours: serde_json::Map<_, _> = [colours, buttons, lists, messages]
+        .into_iter()
+        .filter_map(|part| part.as_object().cloned())
+        .flatten()
+        .collect();
+
+    let strong = json!({ "color": text, "font_weight": 600 });
+    let plain = json!({ "color": text, "font_weight": 400 });
+    let quiet = json!({ "color": muted, "font_weight": 400 });
+    let config = json!({
+        "mode": if dark { ThemeMode::Dark } else { ThemeMode::Light },
+        "font.family": "Hanken Grotesk",
+        "mono_font.family": "Geist Mono",
+        "mono_font.size": 14,
+        "radius": 7,
+        "radius.lg": 11,
+        "shadow": false,
+        "colors": colours,
+        "highlight": {
+            "editor.background": panel,
+            "editor.foreground": text,
+            "editor.line_number": muted,
+            "editor.active_line_number": muted,
+            "error": red,
+            "syntax": {
+                "type": strong,
+                "property": plain,
+                "keyword": strong,
+                "constant": quiet,
+                "attribute": quiet,
+                "string": quiet,
+                "operator": quiet,
+                "comment": quiet,
+            },
+        },
+    });
+    Rc::new(serde_json::from_value(config).expect("a test reads the kit's theme"))
+}
+
+/// `colour` with the given opacity, as the kit reads it.
+fn see_through(colour: Hex, opacity: f32) -> String {
+    format!("{colour}{:02x}", (opacity * 255.).round() as u8)
+}

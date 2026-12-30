@@ -1,8 +1,16 @@
 # 03 · Theme core
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [01](01-window-design.md), [02](02-foundation.md) · Used by: [07](07-scene.md), [14](14-entity-colours.md), [16](16-built-in-themes.md), [17](17-custom-themes.md)
+
+## Result
+
+The window takes its colours and fonts from the default theme, and the Mode menu switches between System, Light and Dark. Checked by eye against the mock-up in both variants on Linux, with an imitated system setting that changed while the app ran.
+
+- The Mode menu is built from the kit's unstyled `base::Popover` and `base::Button`, because the padding and row height of its `PopupMenu` cannot be brought to the spec.
+- The menu opens 8 px below its button, as the spec says. The mock-up shows it 8 px below the panel, which is 5 px lower.
+- `Theme` and `Export` are left out of the panel until steps 16 and 18.
 
 ## Goal
 
