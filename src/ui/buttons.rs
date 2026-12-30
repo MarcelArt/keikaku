@@ -1,4 +1,4 @@
-//! The buttons of panels, menus, questions and the empty window.
+//! The buttons of panels, menus, questions and the empty window, and what else menus consist of.
 
 use gpui_kit::base::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
@@ -111,11 +111,20 @@ pub fn menu_row(
         .child(div().min_w_0().line_height(relative(1.4)).truncate().child(name))
 }
 
-/// The heading of a group of rows in a menu. It starts where their names do.
-pub fn menu_heading(text: &'static str, cx: &App) -> Div {
-    let heading = div().flex_none().px(px(9.)).pl(px(31.)).pt(px(9.)).pb(px(7.));
-    let heading = heading.text_size(px(13.)).line_height(px(13.)).font_weight(FontWeight::SEMIBOLD);
-    heading.text_color(cx.theme().muted_foreground).child(text)
+/// The heading of some rows in a menu, above the start of their names. One that is too long is cut off.
+pub fn menu_heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .pl(px(31.))
+        .pr(px(9.))
+        .pt(px(6.))
+        .pb(px(4.))
+        .text_size(px(13.))
+        .line_height(px(19.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .truncate()
+        .child(text.into())
 }
 
 /// The line between two groups of rows in a menu.

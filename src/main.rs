@@ -4,6 +4,7 @@ mod colour;
 mod diagram_kind;
 mod disk;
 mod erd;
+mod export;
 mod kei;
 mod layout;
 mod route;

@@ -24,6 +24,8 @@ pub struct Settings {
     pub mode: Mode,
     /// The width of the code panel in pixels.
     pub code_width: f32,
+    /// Whether exported pictures have no background.
+    pub transparent_background: bool,
     /// The files that were opened or saved last, the latest first.
     pub recent: Vec<PathBuf>,
     /// The open files that are on disk, in the order of their tabs.
@@ -38,6 +40,7 @@ impl Default for Settings {
             theme: "Keikaku".into(),
             mode: Mode::default(),
             code_width: 412.,
+            transparent_background: false,
             recent: Vec::new(),
             tabs: Vec::new(),
             active: None,
@@ -101,6 +104,7 @@ mod tests {
             theme: "Gruvbox".into(),
             mode: Mode::Dark,
             code_width: 512.5,
+            transparent_background: true,
             recent: vec!["/plans/b.kei".into(), "/plans/größe 表.kei".into()],
             tabs: vec!["/plans/a.kei".into(), "/plans/b.kei".into()],
             active: Some("/plans/a.kei".into()),

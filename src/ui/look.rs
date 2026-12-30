@@ -7,11 +7,8 @@ use gpui_kit::{App, FontWeight, Global, Hsla, TextRun, WindowAppearance, rgb};
 use serde_json::json;
 
 use crate::colour::Hex;
-use crate::scene;
+use crate::scene::{self, MONO_FONT, TEXT_FONT};
 use crate::theme::{Mode, Palette, Theme};
-
-const TEXT_FONT: &str = "Hanken Grotesk";
-const MONO_FONT: &str = "Geist Mono";
 
 /// The theme in use. Everything the kit does not colour by itself takes its colours from `palette`.
 pub struct Look {
@@ -161,13 +158,7 @@ pub fn hsla(hex: Hex) -> Hsla {
 
 /// The font that a scene asks for.
 pub fn font(font: scene::Font) -> gpui_kit::Font {
-    let (family, weight) = match font {
-        scene::Font::Text => (TEXT_FONT, FontWeight::NORMAL),
-        scene::Font::TextSemiBold => (TEXT_FONT, FontWeight::SEMIBOLD),
-        scene::Font::TextBold => (TEXT_FONT, FontWeight::BOLD),
-        scene::Font::Mono => (MONO_FONT, FontWeight::NORMAL),
-    };
-    gpui_kit::Font { weight, ..gpui_kit::font(family) }
+    gpui_kit::Font { weight: FontWeight(font.weight()), ..gpui_kit::font(font.family()) }
 }
 
 /// All of `text` in one font and colour.

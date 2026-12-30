@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use super::{
+    START,
     arrange::Drag,
     buttons::{FILLED_RADIUS, canvas_button, filled, menu_row, plain_button},
     camera::Camera,
@@ -21,7 +22,7 @@ use super::{
     look::{self, hsla},
     open_file::{DiagramId, NAME, OpenFile},
 };
-use crate::scene::{Font, Scene, Shape};
+use crate::scene::{Font, Scene, Shape, towards};
 
 gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, Undo, Redo, CancelDrag, ClosePicker]);
 
@@ -99,7 +100,7 @@ struct Pan {
 
 impl Canvas {
     pub fn new(file: Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_index(START);
         let subscriptions = [
             cx.observe_in(&file, window, |canvas, _, window, cx| {
                 // Another entity may be selected now, or this one may be gone from the code.
@@ -664,12 +665,6 @@ fn layers(shapes: &[Shape]) -> impl Iterator<Item = &[Shape]> {
     shapes.chunk_by(move |shape, next| kind(shape) <= kind(next))
 }
 
-/// The point `distance` away from `from`, on the way to `to`.
-fn towards(from: Point<f32>, to: Point<f32>, distance: f32) -> Point<f32> {
-    let way = to - from;
-    from + way * (distance / way.x.hypot(way.y))
-}
-
 /// What is under the pointer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -699,7 +694,7 @@ mod tests {
 
     use gpui_kit::{AppContext as _, Empty, Entity, Point, TestAppContext, WindowAppearance, point};
 
-    use super::{Hit, hit, layers, text_zoom, towards};
+    use super::{Hit, hit, layers, text_zoom};
     use crate::{
         disk::Loaded,
         kei::{Diagram, KeiFile, Positions},
@@ -806,11 +801,5 @@ mod tests {
             layers[1][..4],
             [Shape::Box { .. }, Shape::Box { .. }, Shape::Box { .. }, Shape::Icon { .. }]
         ));
-    }
-
-    #[test]
-    fn corners_start_at_their_radius() {
-        assert_eq!(towards(point(10., 10.), point(10., -90.), 9.), point(10., 1.));
-        assert_eq!(towards(point(0., 0.), point(30., 40.), 5.), point(3., 4.));
     }
 }

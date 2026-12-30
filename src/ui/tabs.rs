@@ -319,27 +319,13 @@ impl Shell {
     pub fn save_as(&mut self, file: Entity<OpenFile>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let OpenFile { name, path, .. } = file.read(cx);
         let (folder, name) = match path {
-            Some(path) => (path.parent().unwrap_or(path), name.clone()),
-            None => (&*self.folder, format!("{name}{ENDING}")),
+            Some(path) => (path.parent().unwrap_or(path).to_path_buf(), name.clone()),
+            None => (self.folder.clone(), format!("{name}{ENDING}")),
         };
-        let chosen = cx.prompt_for_new_path(folder, Some(&name));
+        // The user may give it any other ending.
+        let path = self.ask_where(&folder, &name, ENDING, |_| true, window, cx);
         cx.spawn_in(window, async move |shell, cx| {
-            let mut path = match chosen.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Err(error)) => {
-                    shell.update(cx, |shell, cx| shell.no_dialog(&error, cx)).ok();
-                    return false;
-                }
-                // Closed without choosing.
-                Ok(Ok(None)) | Err(_) => return false,
-            };
-            if path.extension().is_none() {
-                path.as_mut_os_string().push(ENDING);
-                // The dialog asked about the shorter name.
-                if path.exists() && !may_replace(&path, cx).await {
-                    return false;
-                }
-            }
+            let Some(path) = path.await else { return false };
             let save = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 // Two tabs with the same file would overwrite each other's changes.
                 if shell.at_path(&path, cx).is_some_and(|open| open != file) {
@@ -350,6 +336,40 @@ impl Shell {
                 shell.save_to(&file, path, window, cx)
             };
             shell.update_in(cx, save).unwrap_or(false)
+        })
+    }
+
+    /// Asks where something new goes on disk. The dialog starts in `folder` and suggests `name`. A
+    /// chosen name gets `ending`, unless the one that it has `fits`, which is given without its dot.
+    /// Gives `None` if the user closes the dialog, or does not want to replace a file.
+    pub fn ask_where(
+        &self,
+        folder: &Path,
+        name: &str,
+        ending: &'static str,
+        fits: impl Fn(&str) -> bool + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<PathBuf>> {
+        let chosen = cx.prompt_for_new_path(folder, Some(name));
+        cx.spawn_in(window, async move |shell, cx| {
+            let mut path = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(error)) => {
+                    shell.update(cx, |shell, cx| shell.no_dialog(&error, cx)).ok();
+                    return None;
+                }
+                // Closed without choosing.
+                Ok(Ok(None)) | Err(_) => return None,
+            };
+            if !path.extension().is_some_and(|own| fits(&own.to_string_lossy())) {
+                path.as_mut_os_string().push(ending);
+                // The dialog asked about the shorter name.
+                if path.exists() && !may_replace(&path, cx).await {
+                    return None;
+                }
+            }
+            Some(path)
         })
     }
 
@@ -786,7 +806,7 @@ fn recent_files(shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut Context
 }
 
 /// The file's name as its tab shows it.
-fn tab_name(file: &OpenFile) -> &str {
+pub fn tab_name(file: &OpenFile) -> &str {
     without_ending(&file.name)
 }
 

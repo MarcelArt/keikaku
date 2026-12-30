@@ -99,14 +99,14 @@ fn read(text: &str) -> Result<KeiFile, String> {
 }
 
 /// Replaces the file completely or not at all.
-pub fn save(path: &Path, text: &str) -> Result<(), String> {
+pub fn save(path: &Path, content: impl AsRef<[u8]>) -> Result<(), String> {
     // What a symbolic link leads to is replaced, and not the link. A new file has no such path yet.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.into());
     let permissions = fs::metadata(&target).ok().map(|file| file.permissions());
     if permissions.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err("This file is read-only.".into());
     }
-    replace(&target, text, permissions).map_err(not_written)
+    replace(&target, content.as_ref(), permissions).map_err(not_written)
 }
 
 /// Why a file could not be written into its folder.
@@ -122,18 +122,18 @@ pub fn not_written(error: io::Error) -> String {
 
 /// Writes a file beside `target` and moves it there once it is complete. If anything fails, that
 /// file disappears again.
-fn replace(target: &Path, text: &str, permissions: Option<fs::Permissions>) -> io::Result<()> {
+fn replace(target: &Path, content: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
     let mut builder = tempfile::Builder::new();
     // What the system gives to every new file, instead of only the owner's access.
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let folder = target.parent().unwrap_or(Path::new("."));
     let mut file = builder.prefix(".keikaku-").tempfile_in(folder)?;
-    // Before the text, which may be private.
+    // Before the content, which may be private.
     if let Some(permissions) = permissions {
         file.as_file().set_permissions(permissions)?;
     }
-    file.write_all(text.as_bytes())?;
+    file.write_all(content)?;
     file.as_file().sync_all()?;
     file.persist(target)?;
     Ok(())
@@ -154,11 +154,17 @@ pub fn name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
+/// `name` as the name of a file, with `-` for everything that some system refuses there.
+pub fn file_name(name: &str) -> String {
+    let refused = |letter: char| r#"/\:*?"<>|"#.contains(letter) || letter.is_control();
+    name.replace(refused, "-")
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{Outside, from_url, load, look_again, same_file, save};
+    use super::{Outside, file_name, from_url, load, look_again, same_file, save};
     use crate::kei;
 
     const EXAMPLE: &str = include_str!("../assets/samples/example.kei");
@@ -266,6 +272,13 @@ mod tests {
         assert_eq!(from_url("file:///plans/my%20plan%20%C3%A9.kei").unwrap(), Path::new("/plans/my plan é.kei"));
         assert_eq!(from_url("https://example.com/plan.kei"), None);
         assert_eq!(from_url("plan.kei"), None);
+    }
+
+    #[test]
+    fn names_a_file_after_anything() {
+        assert_eq!(file_name("Billing (v1.2) – größe 表"), "Billing (v1.2) – größe 表");
+        assert_eq!(file_name(r#"a/b\c:d*e?f"g<h>i|j"#), "a-b-c-d-e-f-g-h-i-j");
+        assert_eq!(file_name("a\tb"), "a-b");
     }
 
     #[test]

@@ -66,6 +66,10 @@ The outline around a diagram on the canvas, with the diagram's name above it. It
 Which part of the canvas is on screen, and how large. Panning and zooming change it. It is never saved.
 _Avoid_: Viewport
 
+**Export**:
+A picture of one diagram or of the whole canvas, as an SVG or PNG file or on the clipboard. It has the colours of the theme in use, and leaves out what is not part of the drawing, such as frames.
+_Avoid_: Download, screenshot
+
 **Free area**:
 The part of the window that no panel covers. A file opens with all its diagrams in view there.
 

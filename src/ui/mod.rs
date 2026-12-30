@@ -15,6 +15,7 @@ mod canvas;
 mod code_editor;
 mod colour_picker;
 mod diagram_list;
+mod export_menu;
 mod look;
 mod notification;
 mod open_file;
@@ -62,8 +63,14 @@ const CODE_WIDTHS: RangeInclusive<f32> = 300.0..=720.0;
 const HANDLE: f32 = 8.;
 const HANDLE_INSIDE: f32 = 2.;
 
+/// Where the Tab key starts from: whatever has the focus while no button and no field has it. After it
+/// come the notifications, because they go away soon, and then everything else in the order of the
+/// tree. As the last ones there, they would come after the code, where that key indents.
+const START: isize = -2;
+const NOTIFICATIONS: isize = -1;
+
 /// Every weight that `design/spec.md` uses.
-const FONTS: [&[u8]; 7] = [
+pub const FONTS: [&[u8]; 7] = [
     include_bytes!("../../assets/fonts/HankenGrotesk-Regular.ttf"),
     include_bytes!("../../assets/fonts/HankenGrotesk-Medium.ttf"),
     include_bytes!("../../assets/fonts/HankenGrotesk-SemiBold.ttf"),
@@ -94,6 +101,7 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new(keys!("s"), tabs::Save, None),
         KeyBinding::new(keys!("shift-s"), tabs::SaveAs, None),
         KeyBinding::new(keys!("w"), tabs::CloseTab, None),
+        KeyBinding::new(keys!("shift-e"), export_menu::ShowExportMenu, None),
         KeyBinding::new("ctrl-tab", tabs::NextTab, None),
         KeyBinding::new("ctrl-shift-tab", tabs::PreviousTab, None),
         KeyBinding::new(keys!("="), canvas::ZoomIn, on_canvas),
@@ -172,6 +180,10 @@ pub struct Shell {
     /// Follows the open files on disk. `None` unless `watch_files` is called, which tests do without.
     watch: Option<Watch>,
     notifications: Entity<Notifications>,
+    /// Whether the Export menu is open.
+    export_open: bool,
+    /// Puts a picture on the clipboard. It stays for as long as the app runs.
+    copy: export_menu::CopyPicture,
     /// While the code panel's edge is dragged, how far it is to the right of the pointer.
     resizing: Option<f32>,
     /// Follows the system's change between light and dark.
@@ -232,7 +244,7 @@ impl Shell {
                 }
             });
         });
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_index(START);
         focus.focus(window, cx);
         Self {
             tabs: Vec::new(),
@@ -242,6 +254,8 @@ impl Shell {
             folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
             watch: None,
             notifications,
+            export_open: false,
+            copy: export_menu::system_clipboard(),
             resizing: None,
             _system: system,
         }
@@ -348,6 +362,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| shell.close_front(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| shell.step(1, window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)))
+            .on_action(cx.listener(|shell, _: &export_menu::ShowExportMenu, _, cx| shell.show_export_menu(cx)))
             .on_action(cx.listener(|shell, _: &canvas::ClosePicker, window, cx| {
                 let canvas = shell.front().map(|tab| tab.canvas.clone());
                 if !canvas.is_some_and(|canvas| canvas.update(cx, |canvas, cx| canvas.cancel_picker(window, cx))) {
@@ -359,6 +374,7 @@ impl Render for Shell {
                     tab.list.clone().update(cx, |list, cx| list.rename_selected(window, cx));
                 }
             }));
+        let export = self.export_menu(window, cx).into_any_element();
         // The files go up to the menus.
         let top = div()
             .absolute()
@@ -369,7 +385,7 @@ impl Render for Shell {
             .justify_between()
             .gap(px(EDGE))
             .child(self.files_panel(window, cx))
-            .child(theme_menu::panel(window, cx));
+            .child(theme_menu::panel(export, window, cx));
         let Some(tab) = self.front() else {
             let nothing_open = self.nothing_open(window, cx);
             return whole

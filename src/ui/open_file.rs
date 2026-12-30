@@ -616,6 +616,14 @@ impl OpenDiagram {
         self.editor.read(cx).text().to_string()
     }
 
+    /// Says so if the kind of the diagram is not supported yet. Its scene is only a notice then.
+    pub fn not_supported(&self, cx: &App) -> Option<String> {
+        match DiagramKind::of(&self.code(cx)) {
+            DiagramKind::Erd => None,
+            DiagramKind::Unsupported(kind) => Some(not_supported(kind)),
+        }
+    }
+
     /// Whether the last change of the code was the colour of this entity.
     pub fn just_coloured(&self, entity: &str) -> bool {
         self.coloured.as_ref().is_some_and(|(coloured, _)| coloured == entity)

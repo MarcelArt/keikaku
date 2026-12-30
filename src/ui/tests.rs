@@ -5,6 +5,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -18,6 +19,10 @@ use gpui_kit::{
     Hsla, InputEvent as _, Modifiers, MouseButton, PinchEvent, Pixels, Point, Role, ScaledPixels, ScrollDelta,
     ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, WindowAppearance, WindowBounds,
     WindowOptions, point, px, size,
+};
+use resvg::{
+    tiny_skia::Pixmap,
+    usvg::{Options, Tree},
 };
 use tempfile::TempDir;
 
@@ -582,7 +587,7 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
         let [tab, close] = ["tab", "close"].map(|part| ElementId::from((part, files(&shell, cx)[0].entity_id())));
-        let files = [tab, close, "new".into(), "file".into(), "theme".into(), "mode".into()];
+        let files = [tab, close, "new".into(), "file".into(), "theme".into(), "mode".into(), "export".into()];
         let dock = [("diagram", 0u64).into(), "add-diagram".into(), "zoom-out".into(), "actual-size".into()];
         for button in files.into_iter().chain(dock).chain(["zoom-in".into(), "problem".into()]) {
             window.press("tab", cx);
@@ -1881,8 +1886,9 @@ async fn nothing_happens_behind_a_question(cx: &mut TestAppContext) {
         assert!(window.try_find("file-rows").is_some() && window.try_find("question").is_some());
     })
     .unwrap();
-    for keys in [keys!("n"), keys!("o"), keys!("s"), keys!("w"), "ctrl-tab"] {
+    for keys in [keys!("n"), keys!("o"), keys!("s"), keys!("w"), "ctrl-tab", keys!("shift-e")] {
         press(keys, window, cx);
+        assert!(!shows("export-rows", window, cx), "{keys}");
         assert_eq!(tabs(&shell, cx), ["[test*]"], "{keys}");
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path(), "{keys}");
     }
@@ -4134,8 +4140,9 @@ async fn the_zoom_buttons_act_like_the_shortcuts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
-    // After the file's tab, its close button, the two buttons for files, the theme, the mode and the first diagram.
-    (0..8).for_each(|_| press("tab", window, cx));
+    // After the file's tab, its close button, the two buttons for files, the three menus and the
+    // first diagram.
+    (0..9).for_each(|_| press("tab", window, cx));
     let delete = if cfg!(target_os = "macos") { "backspace" } else { "delete" };
     // Both keys mean the diagram that has the focus, not the selected one.
     press(delete, window, cx);
@@ -4152,7 +4159,7 @@ async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     // A button for the zoom keeps the focus, to be pressed again.
     let zoom = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera.zoom);
     let before = zoom(cx);
-    (0..12).for_each(|_| press("tab", window, cx));
+    (0..13).for_each(|_| press("tab", window, cx));
     assert!(focused("zoom-in", window, cx));
     press("enter", window, cx);
     press("enter", window, cx);
@@ -4253,4 +4260,276 @@ async fn many_diagrams_scroll(cx: &mut TestAppContext) {
     assert!(selected_in_view(cx));
     click_on("add-diagram", window, cx);
     assert!(selected_in_view(cx));
+}
+
+/// What the notifications about things that worked say.
+fn done(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    step(window, cx, |window, _| {
+        let shown = window.find_all_by_role(Role::Status);
+        shown.iter().map(|shown| shown.label().unwrap().to_string()).collect()
+    })
+}
+
+/// Clicks a row in the Export menu, which this opens first.
+fn export(row: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    click_on("export", window, cx);
+    click_on(row, window, cx);
+    assert!(!shows("export-rows", window, cx), "choosing closes the menu");
+}
+
+/// The rows of the Export menu that can be used. This opens the menu and closes it again.
+fn exportable(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    click_on("export", window, cx);
+    let rows = step(window, cx, |window, _| {
+        let rows = window.within("export-rows").find_all_by_role(Role::Button);
+        let rows = rows.iter().filter(|row| row.disabled() != Some(true));
+        rows.map(|row| row.label().unwrap().to_string()).collect()
+    });
+    press("escape", window, cx);
+    assert!(!shows("export-rows", window, cx));
+    rows
+}
+
+/// The size of a picture, and red, green, blue and opacity in its first corner.
+fn picture(path: &Path) -> ((u32, u32), [u8; 4]) {
+    let picture = Pixmap::decode_png(&fs::read(path).unwrap()).unwrap();
+    let corner = picture.pixels()[0].demultiply();
+    ((picture.width(), picture.height()), [corner.red(), corner.green(), corner.blue(), corner.alpha()])
+}
+
+/// The size in pixels of a picture that covers `area` of the canvas, with its margins.
+fn picture_size(area: Bounds<f32>) -> (u32, u32) {
+    let [width, height] = [area.size.width, area.size.height].map(|side| ((side + 48.) * 2.).ceil() as u32);
+    (width, height)
+}
+
+/// What a diagram's drawing covers on the canvas, without its frame.
+fn drawing(shell: &Entity<Shell>, diagram: usize, cx: &mut TestAppContext) -> Bounds<f32> {
+    cx.update(|cx| {
+        let diagram = &file(shell, cx).diagrams[diagram];
+        diagram.scene.bounds + diagram.placement
+    })
+}
+
+/// Keeps what the app copies, instead of putting it on the clipboard.
+fn catch_copies(shell: &Entity<Shell>, cx: &mut TestAppContext) -> Arc<Mutex<Vec<Pixmap>>> {
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    let keep = copied.clone();
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| {
+            shell.copy = Arc::new(move |picture| {
+                keep.lock().unwrap().push(picture.clone());
+                Ok(())
+            });
+        });
+    });
+    copied
+}
+
+#[gpui_kit::test]
+async fn exports_a_diagram(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    fs::write(&path, EXAMPLE).unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    open_path(&path, &shell, window, cx);
+
+    export("diagram-svg", window, cx);
+    cx.simulate_new_path_selection(|start| {
+        assert_eq!(start, folder.path(), "the folder of the file");
+        Some(folder.path().join("Accounts.svg"))
+    });
+    cx.run_until_parked();
+    let svg = fs::read_to_string(folder.path().join("Accounts.svg")).unwrap();
+    assert!(svg.contains("<path") && !svg.contains("<text"));
+    let (size, area) = (Tree::from_str(&svg, &Options::default()).unwrap().size(), drawing(&shell, 0, cx).size);
+    assert_eq!((size.width(), size.height()), (area.width + 48., area.height + 48.));
+    let to = folder.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(done(window, cx), [format!("Exported Accounts.svg. To {to}")]);
+    assert!(step(window, cx, |window, _| window.try_find_by_label("Show in folder").is_some()));
+
+    // The dialog may give back a name without an ending, or with a wrong one.
+    for (chosen, expected) in [("Accounts.PNG", "Accounts.PNG"), ("a", "a.png"), ("b.svg", "b.svg.png")] {
+        export("diagram-png", window, cx);
+        save_at(Some(folder.path().join(chosen)), cx);
+        let background = palette(cx).background.0.to_be_bytes();
+        let corner = [background[1], background[2], background[3], 255];
+        assert_eq!(picture(&folder.path().join(expected)), (picture_size(drawing(&shell, 0, cx)), corner), "{chosen}");
+    }
+    // None of this changes the file.
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+    assert_eq!(notifications(window, cx), [""; 0]);
+
+    export("diagram-png", window, cx);
+    save_at(None, cx);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 5);
+}
+
+#[gpui_kit::test]
+async fn exports_the_canvas(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open(cx).await;
+    let area = drawing(&shell, 0, cx).union(&drawing(&shell, 1, cx));
+    export("canvas-png", window, cx);
+    save_at(Some(folder.path().join("test.png")), cx);
+    assert_eq!(picture(&folder.path().join("test.png")).0, picture_size(area));
+}
+
+#[gpui_kit::test]
+async fn copies_a_picture(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let copied = catch_copies(&shell, cx);
+    export("diagram-copy", window, cx);
+    assert_eq!(done(window, cx), ["Copied Accounts. Ready to paste"]);
+    export("canvas-copy", window, cx);
+    assert_eq!(done(window, cx).last().unwrap(), "Copied test. Ready to paste");
+    let sizes = copied.lock().unwrap().iter().map(|copied| (copied.width(), copied.height())).collect::<Vec<_>>();
+    let areas = [0, 1].map(|diagram| drawing(&shell, diagram, cx));
+    assert_eq!(sizes, [picture_size(areas[0]), picture_size(areas[0].union(&areas[1]))]);
+}
+
+#[gpui_kit::test]
+async fn says_when_a_picture_is_smaller_than_usual(cx: &mut TestAppContext) {
+    let mut content = with_diagrams(&["Near", "Far"]);
+    content.diagrams[1].placement = point(10_000., 0.);
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    let copied = catch_copies(&shell, cx);
+    export("canvas-copy", window, cx);
+    let expected = "Copied test. Ready to paste. It is smaller than usual, because 16,384 pixels is the limit.";
+    assert_eq!(done(window, cx), [expected]);
+    assert_eq!(copied.lock().unwrap()[0].width(), 16_384);
+}
+
+#[gpui_kit::test]
+async fn a_transparent_background_is_remembered(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let copied = catch_copies(&shell, cx);
+    let checked = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+        step(window, cx, |window, _| window.find("transparent-background").checked())
+    };
+    click_on("export", window, cx);
+    assert_eq!(checked(window, cx), Some(false));
+    click_on("transparent-background", window, cx);
+    assert_eq!(checked(window, cx), Some(true), "the menu stays open");
+    cx.update(|cx| assert!(saved(cx).transparent_background));
+    click_on("diagram-copy", window, cx);
+    assert_eq!(copied.lock().unwrap()[0].pixels()[0].alpha(), 0);
+
+    click_on("export", window, cx);
+    click_on("transparent-background", window, cx);
+    click_on("diagram-copy", window, cx);
+    assert_eq!(copied.lock().unwrap()[1].pixels()[0].alpha(), 255);
+    cx.update(|cx| assert!(!saved(cx).transparent_background));
+}
+
+#[gpui_kit::test]
+async fn says_why_nothing_was_exported(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open(cx).await;
+    export("diagram-svg", window, cx);
+    save_at(Some(folder.path().join("gone/Accounts.svg")), cx);
+    let not_exported = "Could not export Accounts.svg. The folder no longer exists.";
+    assert_eq!(notifications(window, cx), [not_exported]);
+
+    cx.update(|cx| shell.update(cx, |shell, _| shell.copy = Arc::new(|_| Err("Someone else is using it.".into()))));
+    export("diagram-copy", window, cx);
+    assert_eq!(notifications(window, cx), [not_exported, "Could not copy Accounts. Someone else is using it."]);
+    assert_eq!(done(window, cx), [""; 0]);
+}
+
+#[gpui_kit::test]
+async fn exports_only_what_is_drawn(cx: &mut TestAppContext) {
+    let mut content = with_code("users {}\n");
+    content.diagrams.push(kei::Diagram {
+        name: "Flow".into(),
+        code: "flow-chart\nA > B\n".into(),
+        placement: point(500., 0.),
+        manual: None,
+    });
+    let (window, shell) = open_file(content, Settings::default(), cx).await;
+    let rows = |heading: &str| ["Save as SVG", "Save as PNG", "Copy as PNG"].map(|name| format!("{name}: {heading}"));
+    let name = cx.update(|cx| file(&shell, cx).diagrams[0].name.clone());
+    assert_eq!(exportable(window, cx), [rows(&name), rows("Whole canvas")].concat());
+    let copied = catch_copies(&shell, cx);
+    export("canvas-copy", window, cx);
+    let first = &copied.lock().unwrap()[0];
+    assert_eq!((first.width(), first.height()), picture_size(drawing(&shell, 0, cx)));
+
+    // This one is only a notice.
+    click_diagram(1, 1, window, cx);
+    assert_eq!(exportable(window, cx), rows("Whole canvas"));
+    click_on("export", window, cx);
+    click_on("diagram-copy", window, cx);
+    assert!(shows("export-rows", window, cx), "a disabled row does nothing");
+}
+
+#[gpui_kit::test]
+async fn without_diagrams_there_is_nothing_to_export(cx: &mut TestAppContext) {
+    let (window, _) = open_file(KeiFile::default(), Settings::default(), cx).await;
+    assert_eq!(exportable(window, cx), [""; 0]);
+    press(keys!("w"), window, cx);
+    assert_eq!(exportable(window, cx), [""; 0], "no file is open");
+}
+
+#[gpui_kit::test]
+async fn the_export_menu_works_without_a_mouse(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let copied = catch_copies(&shell, cx);
+    press(keys!("shift-e"), window, cx);
+    assert!(shows("export-rows", window, cx));
+    press("escape", window, cx);
+    assert!(!shows("export-rows", window, cx));
+    // The canvas has the focus again, so its shortcuts work.
+    press(keys!("0"), window, cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).camera.zoom, 1.));
+
+    press(keys!("shift-e"), window, cx);
+    for row in ["diagram-svg", "diagram-png", "diagram-copy"] {
+        press("tab", window, cx);
+        assert!(focused(row, window, cx), "{row}");
+    }
+    press("enter", window, cx);
+    assert!(!shows("export-rows", window, cx));
+    assert_eq!(copied.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn the_tab_key_reaches_show_in_folder_first(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, _) = open(cx).await;
+    for keys in [keys!("shift-e"), "tab", "enter"] {
+        press(keys, window, cx);
+    }
+    save_at(Some(folder.path().join("Accounts.svg")), cx);
+    // The canvas has the focus again.
+    press("tab", window, cx);
+    let shown =
+        |cx: &mut TestAppContext| step(window, cx, |window, _| window.find_by_label("Show in folder").focused());
+    assert_eq!(shown(cx), Some(true));
+    // It goes on with everything else, and works without a file too.
+    press("tab", window, cx);
+    assert_eq!(shown(cx), Some(false));
+    press(keys!("w"), window, cx);
+    press("tab", window, cx);
+    assert_eq!(shown(cx), Some(true));
+}
+
+#[gpui_kit::test]
+async fn the_export_menu_matches_the_spec(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    click_on("export", window, cx);
+    step(window, cx, |window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let (panel, mode, button, menu) = (bounds("menus"), bounds("mode"), bounds("export"), bounds("export-rows"));
+        assert_eq!((panel.top(), panel.right(), panel.size.height), (px(12.), px(1200. - 12.), px(40.)));
+        assert_eq!((button.top() - panel.top(), button.size.height), (px(5.), px(30.)));
+        assert_eq!((button.left() - mode.right(), panel.right() - button.right()), (px(2.), px(5.)));
+        assert_eq!((menu.top() - button.bottom(), menu.right(), menu.size.width), (px(8.), button.right(), px(234.)));
+        let (first, second) = (bounds("diagram-svg"), bounds("diagram-png"));
+        assert_eq!((first.size.height, second.top()), (px(29.), first.bottom()));
+        // The headings, and the line before the last row.
+        assert_eq!(first.top() - menu.top(), px(1. + 5. + 29.));
+        assert_eq!(bounds("canvas-svg").top() - bounds("diagram-copy").bottom(), px(29.));
+        assert_eq!(bounds("transparent-background").top() - bounds("canvas-copy").bottom(), px(11.));
+    });
 }

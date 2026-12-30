@@ -1,5 +1,5 @@
-//! The panel at the top right. Its menus choose the theme and the mode. It also follows the files of
-//! the custom themes, and makes new ones.
+//! The panel at the top right. Its menus choose the theme and the mode, and export pictures. It
+//! also follows the files of the custom themes, and makes new ones.
 
 use std::{fs, path::PathBuf, rc::Rc};
 
@@ -7,13 +7,13 @@ use gpui_kit::base::{Button, Popover};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, Role, ScrollHandle, SharedString, TestSupportExt as _, Toggled, WeakEntity,
-    Window, div, px,
+    Anchor, AnyElement, App, Context, Div, ElementId, Role, ScrollHandle, SharedString, TestSupportExt as _, Toggled,
+    WeakEntity, Window, div, px,
 };
 
 use super::{
     Config, Shell,
-    buttons::{button, focus_of, menu_heading, menu_line, menu_row},
+    buttons::{button, focus_of, hover_icon, menu_heading, menu_line, menu_row},
     floating,
     look::{self, Look, hsla},
 };
@@ -101,7 +101,8 @@ impl Shell {
     }
 }
 
-pub fn panel(window: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// `export` is the menu that comes last.
+pub fn panel(export: AnyElement, window: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     floating(div(), cx)
         .relative()
         .flex_none()
@@ -111,6 +112,7 @@ pub fn panel(window: &mut Window, cx: &mut Context<Shell>) -> impl IntoElement +
         .gap(px(2.))
         .child(theme_menu(cx.weak_entity(), window, cx))
         .child(mode_menu(window, cx))
+        .child(export)
         .id("menus")
         .test_support()
 }
@@ -174,7 +176,7 @@ impl Listed {
 
 fn theme_menu(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     type Command = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    let trigger = trigger("theme", "Theme", IconName::Palette, window, cx);
+    let trigger = trigger("theme", "Theme", "palette", window, cx);
     Popover::new("theme-menu").anchor(Anchor::TopRight).offset(px(8.)).trigger(trigger).content(move |_, window, cx| {
         let Catalogue { built_in, custom } = cx.global::<Catalogue>();
         // The heading of the custom themes counts as a row, because the list scrolls to a row by its number.
@@ -245,7 +247,7 @@ fn theme_menu(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut App) -> im
 }
 
 fn mode_menu(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let icon = if cx.global::<Look>().palette.is_dark() { IconName::Moon } else { IconName::Sun };
+    let icon = if cx.global::<Look>().palette.is_dark() { "moon" } else { "sun" };
     let trigger = trigger("mode", "Mode", icon, window, cx);
     Popover::new("mode-menu").anchor(Anchor::TopRight).offset(px(8.)).trigger(trigger).content(|_, window, cx| {
         let current = cx.global::<Look>().mode;
@@ -269,15 +271,16 @@ fn mode_menu(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     })
 }
 
-/// The button that opens a menu.
-fn trigger(id: &'static str, label: &'static str, icon: IconName, window: &mut Window, cx: &mut App) -> Button {
+/// The button in the panel that opens a menu.
+pub fn trigger(id: &'static str, name: &'static str, icon: &str, window: &mut Window, cx: &mut App) -> Button {
+    let text = cx.theme().foreground;
     button(id, window, cx)
         .h(px(30.))
         .px(px(11.))
         .gap(px(7.))
-        .accessibility_label(label)
-        .child(Icon::new(icon).size(px(16.)))
-        .child(label)
+        .accessibility_label(name)
+        .child(hover_icon(icon, 16., text, text, id))
+        .child(name)
 }
 
 /// A row of which only one can be the current choice.

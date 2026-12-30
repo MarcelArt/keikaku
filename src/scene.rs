@@ -64,6 +64,10 @@ pub trait Measure {
     fn width(&self, text: &str, font: Font, size: f32) -> f32;
 }
 
+/// The families of the two bundled fonts.
+pub const TEXT_FONT: &str = "Hanken Grotesk";
+pub const MONO_FONT: &str = "Geist Mono";
+
 /// The two bundled fonts, in the weights that the design uses.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Font {
@@ -71,6 +75,23 @@ pub enum Font {
     TextSemiBold,
     TextBold,
     Mono,
+}
+
+impl Font {
+    pub fn family(self) -> &'static str {
+        match self {
+            Self::Text | Self::TextSemiBold | Self::TextBold => TEXT_FONT,
+            Self::Mono => MONO_FONT,
+        }
+    }
+
+    pub fn weight(self) -> f32 {
+        match self {
+            Self::Text | Self::Mono => 400.,
+            Self::TextSemiBold => 600.,
+            Self::TextBold => 700.,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -149,6 +170,13 @@ pub fn outline(entity: &erd::Entity, bounds: Bounds<f32>, palette: &Palette) -> 
         border: Some((palette.accent, OUTLINE * scale)),
         dashed: false,
     }
+}
+
+/// The point `distance` away from `from`, on the way to `to`. With the radius of a `Shape::Line`, this
+/// is where its rounded corner at `from` starts and ends.
+pub fn towards(from: Point<f32>, to: Point<f32>, distance: f32) -> Point<f32> {
+    let way = to - from;
+    from + way * (distance / way.x.hypot(way.y))
 }
 
 /// What an entity's text size multiplies all of its measures by.
@@ -412,7 +440,7 @@ impl Drawing<'_> {
 mod tests {
     use gpui_kit::{Bounds, Point, Size, bounds, point, size};
 
-    use super::{Font, Measure, Scene, Shape, build, notice, outline, sizes};
+    use super::{Font, Measure, Scene, Shape, build, notice, outline, sizes, towards};
     use crate::{
         colour::Hex,
         erd::{self, Erd},
@@ -831,5 +859,10 @@ mod tests {
             };
             assert_eq!(outline(entity, at, &palette()), expected);
         }
+    }
+    #[test]
+    fn corners_start_at_their_radius() {
+        assert_eq!(towards(point(10., 10.), point(10., -90.), 9.), point(10., 1.));
+        assert_eq!(towards(point(0., 0.), point(30., 40.), 5.), point(3., 4.));
     }
 }
