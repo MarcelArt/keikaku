@@ -8,11 +8,15 @@ macro_rules! keys {
     };
 }
 
+mod buttons;
 mod camera;
 mod canvas;
 mod code_editor;
 mod look;
+mod notification;
 mod open_file;
+mod question;
+mod tabs;
 mod theme_menu;
 
 #[cfg(test)]
@@ -20,24 +24,27 @@ mod tests;
 
 use std::{borrow::Cow, ops::RangeInclusive, path::PathBuf, rc::Rc};
 
-use gpui_kit::base::Button;
 use gpui_kit::component::{ActiveTheme as _, input::ShowCompletions};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FontWeight, Global, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Subscription, TestSupportExt as _, Window, black,
-    div, point, px,
+    App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Subscription, TestSupportExt as _,
+    Window, black, div, point, px,
 };
 
-use crate::{kei::KeiFile, settings::Settings, theme::Theme};
-use canvas::Canvas;
+use crate::{settings::Settings, theme::Theme};
 use look::Look;
+use notification::Notifications;
 use open_file::OpenFile;
+use tabs::Tab;
 
 gpui_kit::actions!(keikaku, [Quit]);
 
 /// Between the panels and the window's edges.
 const EDGE: f32 = 12.;
+/// How much of the window the panels at its top and at its bottom take up.
+const TOP: f32 = 54.;
+const BOTTOM: f32 = 58.;
 /// From the window's top to the code panel.
 const CODE_TOP: f32 = 62.;
 /// How wide the code panel can be.
@@ -63,10 +70,17 @@ const FONTS: [&[u8]; 7] = [
 pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
     cx.set_global(Config { settings: Settings::load(&folder), folder });
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    question::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
     cx.bind_keys([
         KeyBinding::new(keys!("q"), Quit, None),
+        KeyBinding::new(keys!("n"), tabs::New, None),
+        KeyBinding::new(keys!("o"), tabs::Open, None),
+        KeyBinding::new(keys!("s"), tabs::Save, None),
+        KeyBinding::new(keys!("shift-s"), tabs::SaveAs, None),
+        KeyBinding::new(keys!("w"), tabs::CloseTab, None),
+        KeyBinding::new("ctrl-tab", tabs::NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", tabs::PreviousTab, None),
         KeyBinding::new(keys!("="), canvas::ZoomIn, on_canvas),
         KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
         KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
@@ -101,37 +115,77 @@ impl Config {
 
 /// The view that fills the window.
 pub struct Shell {
-    canvas: Entity<Canvas>,
+    /// The open files, in the order of their tabs.
+    tabs: Vec<Tab>,
+    /// The file on screen. `None` if no file is open.
+    front: Option<Entity<OpenFile>>,
+    /// How far the tabs are scrolled, if there are too many of them.
+    tabs_scroll: ScrollHandle,
+    /// Has the focus while no file is open, so that the shortcuts go on working.
+    focus: FocusHandle,
+    /// Where the next file dialog starts.
+    folder: PathBuf,
+    notifications: Entity<Notifications>,
     /// While the code panel's edge is dragged, how far it is to the right of the pointer.
     resizing: Option<f32>,
-    /// They follow the file, and the system's change between light and dark.
-    _subscriptions: [Subscription; 2],
+    /// Follows the system's change between light and dark.
+    _system: Subscription,
 }
 
 impl Shell {
-    /// Shows `file`. Its `path` is `None` if it is not on disk.
-    pub fn new(
-        name: String,
-        path: Option<PathBuf>,
-        file: KeiFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// The window without a file. There can only be one at a time, because it decides when to quit.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = cx.global::<Config>().settings.mode;
         Look::set(Rc::new(Theme::default()), mode, window.appearance(), cx);
         let system = window.observe_window_appearance(|window, cx| {
             let look = cx.global::<Look>();
             Look::set(look.theme.clone(), look.mode, window.appearance(), cx);
         });
-        let file = cx.new(|cx| OpenFile::open(name, path, file, window, cx));
-        let subscriptions = [cx.observe(&file, |_, _, cx| cx.notify()), system];
-        let canvas = cx.new(|cx| Canvas::new(file, window, cx));
-        Self { canvas, resizing: None, _subscriptions: subscriptions }
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, {
+            let shell = shell.clone();
+            move |window, cx| {
+                let may_close = shell.update(cx, |shell, cx| {
+                    if shell.nothing_unsaved(cx) {
+                        return true;
+                    }
+                    // Closes the window itself once every question is answered.
+                    shell.ask_then_quit(window, cx);
+                    false
+                });
+                // Without the shell, there is nothing left to save.
+                may_close.unwrap_or(true)
+            }
+        });
+        let window_handle = window.window_handle();
+        App::on_action(cx, move |_: &Quit, cx| {
+            let shell = shell.clone();
+            // The window is not free while it passes on the shortcut.
+            cx.defer(move |cx| {
+                let asks = window_handle
+                    .update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.ask_then_quit(window, cx)).is_ok());
+                if !asks.unwrap_or(false) {
+                    cx.quit();
+                }
+            });
+        });
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            tabs: Vec::new(),
+            front: None,
+            tabs_scroll: ScrollHandle::new(),
+            focus,
+            folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
+            notifications: cx.new(|_| Notifications::default()),
+            resizing: None,
+            _system: system,
+        }
     }
 
     /// The code of the selected diagram, or an empty panel if there is none.
-    fn code_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let diagram = self.canvas.read(cx).file.read(cx).selected_diagram();
+    fn code_panel(&self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let diagram = tab.file.read(cx).selected_diagram();
         let shown = diagram.map(|diagram| (diagram.editor.clone(), diagram.erd.problems.first().cloned()));
         let content = shown.map(|(editor, problem)| code_editor::content(&editor, problem, window, cx));
         floating(div(), cx)
@@ -216,17 +270,46 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div()
+        let whole = div()
             .size_full()
             .relative()
+            .bg(theme.background)
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
             .text_color(theme.foreground)
-            .child(self.canvas.clone())
-            .child(theme_menu::panel(window, cx))
-            // Last, because the Tab key goes no further than the code, where it indents.
-            .child(self.code_panel(window, cx))
+            .on_action(cx.listener(|shell, _: &tabs::New, window, cx| shell.new_file(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::Open, window, cx| shell.open(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::Save, window, cx| shell.save_front(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::SaveAs, window, cx| shell.save_front_as(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| shell.close_front(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| shell.step(1, window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)));
+        // The files go up to the menus.
+        let top = div()
+            .absolute()
+            .top(px(EDGE))
+            .left(px(EDGE))
+            .right(px(EDGE))
+            .flex()
+            .justify_between()
+            .gap(px(EDGE))
+            .child(self.files_panel(window, cx))
+            .child(theme_menu::panel(window, cx));
+        let Some(tab) = self.front() else {
+            let nothing_open = self.nothing_open(window, cx);
+            return whole
+                .track_focus(&self.focus)
+                .child(nothing_open)
+                .child(top)
+                .child(self.notifications.clone());
+        };
+        whole
+            .child(tab.canvas.clone())
+            .child(top)
+            // The last one with buttons, because the Tab key goes no further than the code, where it indents.
+            .child(self.code_panel(tab, window, cx))
             .child(self.code_edge(cx))
+            .child(self.notifications.clone())
     }
 }
 
@@ -238,8 +321,8 @@ fn code_width(cx: &App) -> f32 {
 /// The part of the window that no panel covers.
 fn free_area(window: &Window, cx: &App) -> Bounds<f32> {
     let window = window.viewport_size().map(Pixels::as_f32);
-    let start = point(EDGE + code_width(cx) + EDGE, 54.);
-    Bounds::from_corners(start, point(window.width - EDGE, window.height - 58.))
+    let start = point(EDGE + code_width(cx) + EDGE, TOP);
+    Bounds::from_corners(start, point(window.width - EDGE, window.height - BOTTOM))
 }
 
 /// Gives `panel` the look of everything that floats on the canvas, and keeps the mouse from
@@ -261,24 +344,4 @@ fn floating(panel: Div, cx: &App) -> Div {
             spread_radius: px(0.),
             inset: false,
         }])
-}
-
-/// A button in a panel or a menu, without its size and content. It is filled with `soft` under the
-/// mouse and while its menu is open, and outlined when the Tab key has reached it.
-fn button(id: &'static str, window: &mut Window, cx: &mut App) -> Button {
-    let focus = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle()).read(cx).clone();
-    let outlined = focus.is_focused(window) && window.last_input_was_keyboard();
-    let theme = cx.theme();
-    let (soft, accent) = (theme.accent, theme.ring);
-    Button::new(id)
-        .track_focus(&focus)
-        .relative()
-        .rounded(px(7.))
-        .font_weight(FontWeight::MEDIUM)
-        .hover(|style| style.bg(soft))
-        .styles(|styles| styles.selected(|style| style.bg(soft)))
-        .when(outlined, |button| {
-            // 2 px wide and 1 px away, so its corners are 3 px rounder than the button's.
-            button.child(div().absolute().inset(px(-3.)).rounded(px(10.)).border_2().border_color(accent))
-        })
 }

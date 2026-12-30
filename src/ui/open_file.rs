@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     diagram_kind::DiagramKind,
+    disk::Loaded,
     erd::{self, Erd},
     kei::{self, KeiFile},
     layout,
@@ -31,10 +32,13 @@ const NAME_LEFT: f32 = 4.;
 const NAME_RISE: f32 = 9.;
 
 pub struct OpenFile {
-    #[expect(dead_code, reason = "step 10 shows it on the file's tab")]
+    /// Its name on disk, or what it is called until it has one.
     pub name: String,
-    #[expect(dead_code, reason = "step 10 saves to it")]
+    /// `None` until it is saved for the first time.
     pub path: Option<PathBuf>,
+    /// What `text` was when the file was last opened or saved. `None` for an import, which is not
+    /// on disk in any form that `text` could be compared with.
+    saved: Option<String>,
     /// In the order of the file. Later ones lie on top.
     pub diagrams: Vec<OpenDiagram>,
     pub selected: Option<DiagramId>,
@@ -83,14 +87,8 @@ struct Boxes {
 }
 
 impl OpenFile {
-    /// Opens `file` with everything in view in the free area. Its drawings follow the theme.
-    pub fn open(
-        name: String,
-        path: Option<PathBuf>,
-        file: KeiFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> OpenFile {
+    /// Opens a file with everything in view in the free area. Its drawings follow the theme.
+    pub fn open(loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
         cx.observe_global::<Look>(|file, cx| {
             for diagram in &mut file.diagrams {
                 diagram.redraw(&*file.measure, cx);
@@ -100,26 +98,55 @@ impl OpenFile {
         })
         .detach();
         let measure = Rc::new(WindowMeasure(window.text_system().clone()));
-        let mut file = OpenFile::new(name, path, file, measure, window, cx);
+        let mut file = OpenFile::new(loaded, measure, window, cx);
         file.fit(super::free_area(window, cx));
         file
     }
 
-    /// `file` with its first diagram selected, and the camera at the origin.
-    pub fn new(
-        name: String,
-        path: Option<PathBuf>,
-        file: KeiFile,
-        measure: Rc<dyn Measure>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> OpenFile {
+    /// The file with its first diagram selected, and the camera at the origin.
+    pub fn new(loaded: Loaded, measure: Rc<dyn Measure>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
+        let Loaded { file, path, name } = loaded;
         let diagrams = file.diagrams.into_iter().zip(0..);
         let diagrams = diagrams.map(|(diagram, id)| OpenDiagram::new(DiagramId(id), diagram, &*measure, window, cx));
         let diagrams = diagrams.collect::<Vec<_>>();
         let selected = diagrams.first().map(|diagram| diagram.id);
         let camera = Camera::default();
-        OpenFile { name, path, diagrams, selected, selected_entity: None, camera, fitted: false, measure }
+        let mut file = OpenFile {
+            name,
+            path,
+            saved: None,
+            diagrams,
+            selected,
+            selected_entity: None,
+            camera,
+            fitted: false,
+            measure,
+        };
+        if file.path.is_some() {
+            file.mark_saved(cx);
+        }
+        file
+    }
+
+    /// The file as it is saved, with everything it contains at this moment.
+    pub fn text(&self, cx: &App) -> String {
+        let diagrams = self.diagrams.iter().map(|diagram| kei::Diagram {
+            name: diagram.name.clone(),
+            code: diagram.code(cx),
+            placement: diagram.placement,
+            manual: diagram.manual.clone(),
+        });
+        kei::write(&KeiFile { diagrams: diagrams.collect() })
+    }
+
+    /// Whether closing the file now would lose something.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.saved.as_ref().is_none_or(|saved| *saved != self.text(cx))
+    }
+
+    /// Takes the file as it is now for saved, until it changes.
+    pub fn mark_saved(&mut self, cx: &App) {
+        self.saved = Some(self.text(cx));
     }
 
     pub fn selected_diagram(&self) -> Option<&OpenDiagram> {

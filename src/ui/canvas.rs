@@ -5,9 +5,10 @@ use std::{rc::Rc, sync::LazyLock, time::Instant};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, Size,
-    Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad, transparent_black,
+    App, BorderStyle, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent,
+    Size, Subscription, TestSupportExt as _, TransformationMatrix, Window, canvas, div, point, px, quad,
+    transparent_black,
 };
 
 use super::{
@@ -84,8 +85,6 @@ impl Canvas {
                 }
             }),
         ];
-        // The shortcuts work from the start.
-        focus.focus(window, cx);
         Self { file, focus, pan: None, click: None, space: false, _subscriptions: subscriptions }
     }
 
@@ -176,6 +175,12 @@ impl Canvas {
 
     fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.move_camera(cx, |camera| camera.zoom_at(event.position.map(Pixels::as_f32), 1. + event.delta));
+    }
+}
+
+impl Focusable for Canvas {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -443,6 +448,7 @@ mod tests {
 
     use super::{Hit, hit, layers, text_zoom, towards};
     use crate::{
+        disk::Loaded,
         kei::{Diagram, KeiFile, Positions},
         scene::{Font, Measure, Shape},
         theme::{Mode, Theme},
@@ -476,8 +482,8 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
         window
             .update(cx, |_, window, cx| {
-                let (name, file) = ("test.kei".into(), KeiFile { diagrams });
-                cx.new(|cx| OpenFile::new(name, None, file, Rc::new(Letters), window, cx))
+                let loaded = Loaded { file: KeiFile { diagrams }, path: None, name: "test".into() };
+                cx.new(|cx| OpenFile::new(loaded, Rc::new(Letters), window, cx))
             })
             .unwrap()
     }

@@ -16,7 +16,7 @@ use gpui_kit::{App, Context, Entity, HighlightStyle, Hsla, SharedString, Task, W
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use super::{
-    button,
+    buttons::button,
     look::{Look, hsla},
     open_file::{self, OpenFile},
 };

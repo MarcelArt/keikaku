@@ -1,24 +1,28 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
+    fs,
     ops::Range,
+    path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope},
 };
-use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Focusable as _, Global, HighlightStyle, Hsla,
-    InputEvent as _, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta, SharedString, TestAppContext,
-    Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _, Global, HighlightStyle,
+    Hsla, InputEvent as _, Modifiers, MouseButton, PinchEvent, Pixels, Point, Role, ScaledPixels, ScrollDelta,
+    ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, WindowAppearance, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use tempfile::TempDir;
 
 use super::{
-    Config, Quit, Shell,
+    Config, Shell,
     camera::Camera,
     code_editor::{self, Highlighter},
     free_area,
@@ -34,6 +38,7 @@ use crate::{
 };
 
 const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
+const GAME_PLANNER: &str = include_str!("../../assets/samples/game-planner.eraserdiagram");
 
 /// Keeps the config folder of a test for as long as its app runs.
 struct TestFolder(TempDir);
@@ -50,29 +55,48 @@ async fn open_with(settings: Settings, cx: &mut TestAppContext) -> (AnyWindowHan
     open_file(kei::read(EXAMPLE).unwrap(), settings, cx).await
 }
 
-/// Opens the window with `file` in it.
+/// Opens the window with `file` in it, which is not on disk.
 async fn open_file(file: KeiFile, settings: Settings, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
+    let (window, shell) = open_window(settings, cx).await;
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.add_untitled("test", file, window, cx));
+    })
+    .unwrap();
+    (window, shell)
+}
+
+/// Opens the window without a file.
+async fn open_window(settings: Settings, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
     let folder = tempfile::tempdir().unwrap();
     settings.save(folder.path()).unwrap();
     cx.update(|cx| {
         gpui_kit::init(cx);
         super::init(folder.path().into(), cx);
+        // The system asks the questions, because only then can `simulate_prompt_answer` answer them.
+        cx.reset_prompt_builder();
         cx.set_global(TestFolder(folder));
     });
     let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-    cx.update(|cx| {
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Shell::new("test.kei".into(), None, file, window, cx))
-        })
-    })
-    .await
-    .expect("the test window opens")
+    cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx))))
+        .await
+        .expect("the test window opens")
 }
 
 /// The file that the window shows.
 fn file<'a>(shell: &Entity<Shell>, cx: &'a App) -> &'a OpenFile {
-    shell.read(cx).canvas.read(cx).file.read(cx)
+    shell.read(cx).front().expect("a file is open").file.read(cx)
+}
+
+/// The open files, in the order of their tabs.
+fn files(shell: &Entity<Shell>, cx: &App) -> Vec<Entity<OpenFile>> {
+    shell.read(cx).tabs.iter().map(|tab| tab.file.clone()).collect()
+}
+
+/// Presses a shortcut, and waits for everything that it starts.
+fn press(keys: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.press(keys, cx)).unwrap();
+    cx.run_until_parked();
 }
 
 /// The settings as the next start would find them.
@@ -97,17 +121,8 @@ async fn shows_editor_and_canvas(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn shortcut_quits(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
-    let asked = Rc::new(Cell::new(false));
-    cx.update(|cx| {
-        let asked = asked.clone();
-        cx.on_action(move |_: &Quit, _| asked.set(true));
-    });
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.press(keys!("q"), cx);
-    })
-    .unwrap();
-    assert!(asked.get());
+    press(keys!("q"), window, cx);
+    assert!(cx.windows().is_empty());
 }
 
 #[gpui_kit::test]
@@ -190,7 +205,8 @@ async fn menu_matches_the_spec(cx: &mut TestAppContext) {
 async fn menu_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
     cx.update_window(window, |_, window, cx| {
-        window.press("tab", cx);
+        // After the file's tab, its close button, and the two buttons for files.
+        (0..5).for_each(|_| window.press("tab", cx));
         assert_eq!(window.find("mode").focused(), Some(true));
         window.press("enter", cx);
         window.press("tab", cx);
@@ -213,10 +229,11 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
     let (window, shell) = open_file(with_code("users {}\n???\n"), Settings::default(), cx).await;
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
-        window.press("tab", cx);
-        assert_eq!(window.find("mode").focused(), Some(true));
-        window.press("tab", cx);
-        assert_eq!(window.find("problem").focused(), Some(true));
+        let [tab, close] = ["tab", "close"].map(|part| ElementId::from((part, files(&shell, cx)[0].entity_id())));
+        for button in [tab, close, "new".into(), "file".into(), "mode".into(), "problem".into()] {
+            window.press("tab", cx);
+            assert_eq!(window.find(button.clone()).focused(), Some(true), "{button}");
+        }
         window.press("tab", cx);
         assert!(editor.read(cx).focus_handle(cx).is_focused(window));
         window.press("tab", cx);
@@ -1058,6 +1075,670 @@ async fn another_kind_can_be_typed(cx: &mut TestAppContext) {
     assert_eq!(texts("flow-chart", cx), ["Flow charts are not supported yet"]);
     cx.update(|cx| assert!(file(&shell, cx).diagrams[0].erd.problems.is_empty()));
     assert_eq!(texts("teams\n", cx), ["teams"]);
+}
+
+/// The names on the tabs, each with a `*` if its file is unsaved. The one in front is in brackets.
+fn tabs(shell: &Entity<Shell>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        let front = shell.read(cx).front().map(|tab| tab.file.clone());
+        let name = |file: Entity<OpenFile>| {
+            let name = file.read(cx).name.clone() + if file.read(cx).unsaved(cx) { "*" } else { "" };
+            if front == Some(file) { format!("[{name}]") } else { name }
+        };
+        files(shell, cx).into_iter().map(name).collect()
+    })
+}
+
+/// Opens the file at `path` as if the user had chosen it.
+fn open_path(path: &Path, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| shell.update(cx, |shell, cx| shell.open_path(path, window, cx))).unwrap();
+}
+
+/// Types at the end of the code in front.
+fn edit(text: &str, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| type_at_end(text, shell, 0, window, cx)).unwrap();
+    cx.run_until_parked();
+}
+
+/// Chooses `path` in the dialog that asks where to save, or closes that.
+fn save_at(path: Option<PathBuf>, cx: &mut TestAppContext) {
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| path);
+    cx.run_until_parked();
+}
+
+/// Answers the question that starts with `question`.
+fn answer(question: &str, answer: &str, cx: &mut TestAppContext) {
+    let (heading, _) = cx.pending_prompt().expect(question);
+    assert!(heading.starts_with(question), "{heading}");
+    cx.simulate_prompt_answer(answer);
+    cx.run_until_parked();
+}
+
+/// What the notifications on screen say.
+fn notifications(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    let read = |window: &mut Window, cx: &mut App| {
+        window.render_frame(cx);
+        let shown = window.find_all_by_role(Role::Alert);
+        shown.iter().map(|shown| shown.label().unwrap().to_string()).collect()
+    };
+    cx.update_window(window, |_, window, cx| read(window, cx)).unwrap()
+}
+
+fn title(window: AnyWindowHandle, cx: &mut TestAppContext) -> String {
+    VisualTestContext::from_window(window, cx).window_title().unwrap_or_default()
+}
+
+#[gpui_kit::test]
+async fn saves_a_new_file(cx: &mut TestAppContext) {
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    press(keys!("n"), window, cx);
+    assert_eq!((tabs(&shell, cx), title(window, cx)), (vec!["[Untitled]".into()], "Untitled – Keikaku".into()));
+    edit("users {}\n", &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled*]"]);
+
+    // Closing the dialog changes nothing.
+    press(keys!("s"), window, cx);
+    save_at(None, cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled*]"]);
+
+    press(keys!("s"), window, cx);
+    save_at(Some(folder.path().join("plan")), cx);
+    assert_eq!((tabs(&shell, cx), title(window, cx)), (vec!["[plan.kei]".into()], "plan.kei – Keikaku".into()));
+    let path = folder.path().join("plan.kei");
+    let read = || kei::read(&fs::read_to_string(&path).unwrap()).unwrap().diagrams;
+    let diagram = |code: &str| kei::Diagram { name: "Diagram 1".into(), code: code.into(), ..Default::default() };
+    assert_eq!(read(), [diagram("entity-relationship-diagram\nusers {}\n")]);
+
+    // From now on, it has a place.
+    edit("teams {}\n", &shell, window, cx);
+    press(keys!("s"), window, cx);
+    assert!(!cx.did_prompt_for_new_path());
+    assert_eq!(read(), [diagram("entity-relationship-diagram\nusers {}\nteams {}\n")]);
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+
+    // Save As starts in the file's own folder, and the first file stays.
+    press(keys!("shift-s"), window, cx);
+    cx.simulate_new_path_selection(|start| {
+        assert_eq!(start, folder.path());
+        Some(folder.path().join("copy.kei"))
+    });
+    cx.run_until_parked();
+    assert_eq!(tabs(&shell, cx), ["[copy.kei]"]);
+    assert_eq!(fs::read(folder.path().join("copy.kei")).unwrap(), fs::read(&path).unwrap());
+
+    // A new file has no folder, so it starts in the last one.
+    press(keys!("n"), window, cx);
+    press(keys!("s"), window, cx);
+    cx.simulate_new_path_selection(|start| {
+        assert_eq!(start, folder.path());
+        None
+    });
+    assert_eq!(notifications(window, cx), [""; 0]);
+}
+
+#[gpui_kit::test]
+async fn undoing_everything_removes_the_marker(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    // Not as `kei::write` would write it.
+    let path = folder.path().join("plan.kei");
+    fs::write(&path, "keikaku 1\r\n--- diagram: A\r\nusers {}").unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    open_path(&path, &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+    edit("teams {}", &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[plan.kei*]"]);
+    (0..8).for_each(|_| press(keys!("z"), window, cx));
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+}
+
+#[gpui_kit::test]
+async fn opens_every_file_once(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let [plan, other, notes] = ["plan.kei", "other.kei", "notes.txt"].map(|name| folder.path().join(name));
+    fs::write(&plan, EXAMPLE).unwrap();
+    fs::write(&other, EXAMPLE).unwrap();
+    fs::write(&notes, "Buy milk.").unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    let choose = |paths: Option<Vec<PathBuf>>, cx: &mut TestAppContext| {
+        press(keys!("o"), window, cx);
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.multiple && options.files && !options.directories);
+            paths
+        });
+        cx.run_until_parked();
+        tabs(&shell, cx)
+    };
+    assert_eq!(choose(None, cx), [""; 0]);
+    assert_eq!(choose(Some(vec![plan.clone(), notes, other]), cx), ["plan.kei", "[other.kei]"]);
+    assert_eq!(notifications(window, cx), ["Could not open notes.txt. This is not a Keikaku file."]);
+    assert_eq!(choose(Some(vec![plan.clone()]), cx), ["[plan.kei]", "other.kei"]);
+    #[cfg(unix)]
+    {
+        let link = folder.path().join("link.kei");
+        std::os::unix::fs::symlink(&plan, &link).unwrap();
+        press("ctrl-tab", window, cx);
+        assert_eq!(choose(Some(vec![link]), cx), ["[plan.kei]", "other.kei"]);
+    }
+}
+
+#[gpui_kit::test]
+async fn an_import_leaves_the_original_alone(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let original = folder.path().join("game-planner.eraserdiagram");
+    fs::write(&original, GAME_PLANNER).unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    open_path(&original, &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[game-planner*]"]);
+    press(keys!("s"), window, cx);
+    save_at(Some(folder.path().join("game-planner.kei")), cx);
+    assert_eq!(tabs(&shell, cx), ["[game-planner.kei]"]);
+    assert_eq!(fs::read_to_string(&original).unwrap(), GAME_PLANNER);
+}
+
+#[gpui_kit::test]
+async fn asks_before_a_longer_name_replaces_a_file(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    fs::write(&path, "keikaku 1\n").unwrap();
+    let (window, shell) = open(cx).await;
+    for (reply, tab, replaced) in [("Cancel", "[test]", false), ("Replace", "[plan.kei]", true)] {
+        press(keys!("s"), window, cx);
+        save_at(Some(folder.path().join("plan")), cx);
+        answer("Replace plan.kei?", reply, cx);
+        assert_eq!(tabs(&shell, cx), [tab]);
+        assert_eq!(fs::read_to_string(&path).unwrap() != "keikaku 1\n", replaced);
+    }
+    // The dialog has asked already if the user typed the whole name.
+    press(keys!("n"), window, cx);
+    press(keys!("s"), window, cx);
+    fs::write(folder.path().join("other.kei"), "keikaku 1\n").unwrap();
+    save_at(Some(folder.path().join("other.kei")), cx);
+    assert_eq!(tabs(&shell, cx), ["plan.kei", "[other.kei]"]);
+}
+
+#[gpui_kit::test]
+async fn two_tabs_never_share_a_file(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    fs::write(&path, EXAMPLE).unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    open_path(&path, &shell, window, cx);
+    press(keys!("n"), window, cx);
+    press(keys!("s"), window, cx);
+    save_at(Some(path.clone()), cx);
+    assert_eq!(notifications(window, cx), ["Could not save plan.kei. It is open in another tab."]);
+    assert_eq!(tabs(&shell, cx), ["plan.kei", "[Untitled]"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), EXAMPLE);
+}
+
+#[gpui_kit::test]
+async fn closing_an_unsaved_tab_asks(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    for (reply, closed, saved) in [("Cancel", false, false), ("Don't save", true, false), ("Save", true, true)] {
+        fs::write(&path, "keikaku 1\n\n--- diagram: A\n").unwrap();
+        open_path(&path, &shell, window, cx);
+        edit("users {}\n", &shell, window, cx);
+        press(keys!("w"), window, cx);
+        assert_eq!(tabs(&shell, cx), ["[plan.kei*]"], "nothing happens before the answer");
+        answer("Save changes to plan.kei?", reply, cx);
+        assert_eq!(tabs(&shell, cx).is_empty(), closed, "{reply}");
+        assert_eq!(fs::read_to_string(&path).unwrap().contains("users {}"), saved, "{reply}");
+        if !closed {
+            press(keys!("w"), window, cx);
+            answer("Save", "Don't save", cx);
+        }
+    }
+
+    // A file without a path needs one first. Without it, the tab stays.
+    press(keys!("n"), window, cx);
+    edit("users {}\n", &shell, window, cx);
+    press(keys!("w"), window, cx);
+    answer("Save changes to Untitled?", "Save", cx);
+    save_at(None, cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled*]"]);
+    press(keys!("w"), window, cx);
+    answer("Save", "Save", cx);
+    save_at(Some(folder.path().join("new")), cx);
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+    assert!(fs::read_to_string(folder.path().join("new.kei")).unwrap().contains("users {}"));
+
+    // Without changes, there is nothing to ask.
+    press(keys!("n"), window, cx);
+    press(keys!("w"), window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+}
+
+/// Clicks the window's close button, and gives whether that closes it at once.
+fn close_window(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    let closes = VisualTestContext::from_window(window, cx).simulate_close();
+    cx.run_until_parked();
+    closes
+}
+
+#[gpui_kit::test]
+async fn closing_the_window_asks_about_every_file(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = ["first.kei", "second.kei", "third.kei"].map(|name| folder.path().join(name));
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    for path in &paths {
+        fs::write(path, "keikaku 1\n\n--- diagram: A\n").unwrap();
+        open_path(path, &shell, window, cx);
+    }
+    assert!(close_window(window, cx), "nothing is unsaved");
+    edit("users {}\n", &shell, window, cx);
+    press("ctrl-tab", window, cx);
+    edit("users {}\n", &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[first.kei*]", "second.kei", "third.kei*"]);
+
+    let texts = |cx: &mut TestAppContext| {
+        cx.update(|cx| files(&shell, cx).iter().map(|file| file.read(cx).text(cx)).collect::<Vec<_>>())
+    };
+    let before = texts(cx);
+    assert!(!close_window(window, cx));
+    answer("Save changes to first.kei?", "Don't save", cx);
+    assert_eq!(tabs(&shell, cx), ["first.kei*", "second.kei", "[third.kei*]"], "shows what it asks about");
+    answer("Save changes to third.kei?", "Cancel", cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(texts(cx), before);
+    assert!(paths.iter().all(|path| fs::read_to_string(path).unwrap() == "keikaku 1\n\n--- diagram: A\n"));
+
+    // The first answer counted only for that time. The shortcut asks the same questions.
+    press(keys!("q"), window, cx);
+    answer("Save changes to first.kei?", "Save", cx);
+    assert_eq!(cx.windows().len(), 1);
+    answer("Save changes to third.kei?", "Don't save", cx);
+    assert!(cx.windows().is_empty());
+    let saved = paths.map(|path| fs::read_to_string(path).unwrap().contains("users {}"));
+    assert_eq!(saved, [true, false, false]);
+}
+
+#[gpui_kit::test]
+async fn changes_during_a_dialog_are_not_lost(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    for text in ["first {}\n", "second {}\n"] {
+        press(keys!("n"), window, cx);
+        edit(text, &shell, window, cx);
+    }
+    press(keys!("q"), window, cx);
+    answer("Save", "Don't save", cx);
+    answer("Save", "Save", cx);
+    // While the dialog is open, the user goes back to the first file.
+    press("ctrl-tab", window, cx);
+    edit("more {}\n", &shell, window, cx);
+    save_at(Some(folder.path().join("second.kei")), cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled*]", "second.kei"]);
+    answer("Save changes to Untitled?", "Cancel", cx);
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn says_why_a_file_was_not_saved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("gone/schema.kei");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(&path, EXAMPLE).unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    open_path(&path, &shell, window, cx);
+    edit("plans {}\n", &shell, window, cx);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    // Trying again does not pile up the same message.
+    for _ in 0..2 {
+        press(keys!("s"), window, cx);
+        assert_eq!(notifications(window, cx), ["Could not save schema.kei. The folder no longer exists."]);
+        assert_eq!(tabs(&shell, cx), ["[schema.kei*]"]);
+    }
+    cx.update_window(window, |_, window, _| {
+        let bounds = window.find_all_by_role(Role::Alert)[0].bounds();
+        assert_eq!((bounds.right(), bounds.bottom()), (px(1200. - 12.), px(800. - 58.)));
+        assert_eq!(bounds.size.width, px(330.));
+    })
+    .unwrap();
+    // It does not close either.
+    press(keys!("w"), window, cx);
+    answer("Save", "Save", cx);
+    assert_eq!(tabs(&shell, cx), ["[schema.kei*]"]);
+
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    assert_eq!(notifications(window, cx), [""; 0]);
+}
+
+#[gpui_kit::test]
+async fn questions_match_the_spec(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    // The app's own questions, which the other tests leave to the system.
+    cx.update(super::question::init);
+    edit("plans {}\n", &shell, window, cx);
+    let ask = |cx: &mut TestAppContext| {
+        press(keys!("w"), window, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("question").label(), Some("Save changes to test?"));
+            assert_eq!(window.find("Save").focused(), Some(true));
+        })
+        .unwrap();
+    };
+    let gone = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("question").is_none());
+        })
+        .unwrap();
+    };
+    ask(cx);
+    cx.update_window(window, |_, window, cx| {
+        let question = window.find("question").bounds();
+        assert_eq!(question.size.width, px(404.));
+        let off = question.center() - window.viewport_size().center();
+        assert!(off.x.abs() < px(1.) && off.y.abs() < px(1.), "{off:?}");
+        let [give_up, cancel, save] = ["Don't save", "Cancel", "Save"].map(|answer| window.find(answer).bounds());
+        assert_eq!(give_up.left(), question.left() + px(21.));
+        assert_eq!((save.right(), save.left() - cancel.right()), (question.right() - px(21.), px(8.)));
+        assert!([give_up, cancel, save].iter().all(|button| button.size.height == px(33.)));
+        let palette = &cx.global::<Look>().palette;
+        let fill = |bounds: Bounds<Pixels>| {
+            let quads = window.painted_quads().into_iter();
+            let on_screen =
+                |quad: &Bounds<_>| quad.map(|length: ScaledPixels| px(length.as_f32() / window.scale_factor()));
+            quads.filter(|quad| on_screen(&quad.bounds) == bounds).map(|quad| quad.background).next().unwrap()
+        };
+        assert_eq!(fill(save), hsla(palette.accent).into());
+        assert_eq!(fill(cancel), hsla(palette.panel.mix(palette.text, 0.07)).into());
+
+        // The Tab key stays within the question.
+        for (keys, focused) in [
+            ("tab", "Don't save"),
+            ("tab", "Cancel"),
+            ("tab", "Save"),
+            ("shift-tab", "Cancel"),
+            ("shift-tab", "Don't save"),
+        ] {
+            window.press(keys, cx);
+            assert_eq!(window.find(focused).focused(), Some(true), "{keys}");
+        }
+        // Everything behind the question has to wait.
+        let camera = file(&shell, cx).camera;
+        window.press(keys!("n"), cx);
+        window.press(keys!("q"), cx);
+        window.pointer_move(empty(window, cx), None, cx);
+        window.dispatch_event(
+            ScrollEvent { position: empty(window, cx), delta: ScrollDelta::Lines(point(0., 3.)), ..Default::default() }
+                .to_platform_input(),
+            cx,
+        );
+        assert_eq!(file(&shell, cx).camera, camera);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!close_window(window, cx));
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(window.find("Don't save").focused(), Some(true), "it is still the same question");
+        window.press("escape", cx);
+    })
+    .unwrap();
+    gone(cx);
+    assert_eq!(tabs(&shell, cx), ["[test*]"]);
+    ask(cx);
+    cx.update_window(window, |_, window, cx| window.click("Cancel", cx)).unwrap();
+    gone(cx);
+    assert_eq!(tabs(&shell, cx), ["[test*]"]);
+
+    // The shortcuts work again, and Enter gives the main answer.
+    ask(cx);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx)).unwrap();
+    gone(cx);
+    save_at(None, cx);
+    ask(cx);
+    cx.update_window(window, |_, window, cx| window.click("Don't save", cx)).unwrap();
+    gone(cx);
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+}
+
+#[gpui_kit::test]
+async fn nothing_happens_behind_a_question(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    cx.update(super::question::init);
+    edit("plans {}\n", &shell, window, cx);
+    cx.update_window(window, |_, window, cx| window.click("file", cx)).unwrap();
+    assert!(!close_window(window, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("file-rows").is_some() && window.try_find("question").is_some());
+    })
+    .unwrap();
+    for keys in [keys!("n"), keys!("o"), keys!("s"), keys!("w"), "ctrl-tab"] {
+        press(keys, window, cx);
+        assert_eq!(tabs(&shell, cx), ["[test*]"], "{keys}");
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path(), "{keys}");
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.press("tab", cx);
+        assert_eq!(window.find("Don't save").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+/// The tabs as they are on screen, from left to right.
+fn tab_bounds(shell: &Entity<Shell>, window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
+    files(shell, cx).iter().map(|file| window.find(("tab", file.entity_id())).bounds()).collect()
+}
+
+#[gpui_kit::test]
+async fn tabs_match_the_spec(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = ["shop/schema.kei", "blog/schema.kei", "plan.kei"].map(|name| folder.path().join(name));
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    for path in &paths {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, EXAMPLE).unwrap();
+        open_path(path, &shell, window, cx);
+    }
+    edit("plans {}\n", &shell, window, cx);
+    press("ctrl-tab", window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let ids = files(&shell, cx).iter().map(|file| file.entity_id()).collect::<Vec<_>>();
+        let tab = |ix: usize| window.find(("tab", ids[ix]));
+        // Files of the same name also show their folder.
+        let labels = [0, 1, 2].map(|ix| tab(ix).label().unwrap().to_string());
+        assert_eq!(labels, ["schema, shop", "schema, blog", "plan, unsaved"]);
+        assert_eq!([0, 1, 2].map(|ix| tab(ix).selected()), [Some(true), Some(false), Some(false)]);
+
+        let (panel, bounds) = (window.find("files").bounds(), tab_bounds(&shell, window, cx));
+        assert_eq!((panel.origin, panel.size.height), (point(px(12.), px(12.)), px(40.)));
+        // The panel's border is 1 px wide.
+        assert_eq!(bounds[0].origin - panel.origin, point(px(5.), px(5.)));
+        assert!(bounds.iter().all(|tab| tab.size.height == px(30.)));
+        let [new, menu] = ["new", "file"].map(|id| window.find(id).bounds());
+        for (left, right) in [(bounds[0], bounds[1]), (bounds[1], bounds[2]), (bounds[2], new), (new, menu)] {
+            assert_eq!(right.left() - left.right(), px(2.));
+        }
+        assert_eq!(panel.right() - menu.right(), px(5.));
+        let close = window.find(("close", ids[0])).bounds();
+        assert_eq!((close.size, bounds[0].right() - close.right()), (size(px(22.), px(22.)), px(5.)));
+
+        // Only the file in front is filled, and only the unsaved one has a dot.
+        let palette = &cx.global::<Look>().palette;
+        let quads = window
+            .painted_quads()
+            .into_iter()
+            .map(|quad| (quad.bounds.map(|length| px(length.as_f32() / window.scale_factor())), quad.background));
+        let quads = quads.collect::<Vec<_>>();
+        let filled = |bounds| quads.iter().any(|quad| *quad == (bounds, hsla(palette.accent).into()));
+        assert_eq!([0, 1, 2].map(|ix| filled(bounds[ix])), [true, false, false]);
+        let mut dots = quads.iter().filter(|(bounds, _)| bounds.size == size(px(7.), px(7.))).collect::<Vec<_>>();
+        // GPUI paints something round in several parts.
+        dots.dedup();
+        let [(dot, colour)] = dots[..] else { panic!("{dots:?}") };
+        assert!(bounds[2].contains(&dot.center()));
+        assert_eq!(*colour, hsla(palette.muted).into());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn tabs_are_clicked_closed_and_moved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    for name in ["alpha.kei", "a much longer name.kei", "gamma.kei", "delta.kei"] {
+        fs::write(folder.path().join(name), EXAMPLE).unwrap();
+        open_path(&folder.path().join(name), &shell, window, cx);
+    }
+    let click = |part: &'static str, ix: usize, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let id = files(&shell, cx)[ix].entity_id();
+            window.click((part, id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        tabs(&shell, cx)
+    };
+    let long = "a much longer name.kei";
+    assert_eq!(click("tab", 0, cx), ["[alpha.kei]", long, "gamma.kei", "delta.kei"]);
+    // Closing another file does not bring it to the front.
+    assert_eq!(click("close", 2, cx), ["[alpha.kei]", long, "delta.kei"]);
+    press("ctrl-tab", window, cx);
+    assert_eq!(tabs(&shell, cx), ["alpha.kei", &format!("[{long}]"), "delta.kei"]);
+    press("ctrl-shift-tab", window, cx);
+    press("ctrl-shift-tab", window, cx);
+    assert_eq!(tabs(&shell, cx), ["alpha.kei", long, "[delta.kei]"]);
+
+    // Over the next tab, nothing moves before its middle. The moved tab comes to the front.
+    let drag = |from: usize, to: usize, by: f32, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let bounds = tab_bounds(&shell, window, cx);
+            window.drag(bounds[from].origin + point(px(15.), px(15.)), bounds[to].center() + point(px(by), px(0.)), cx);
+        })
+        .unwrap();
+        tabs(&shell, cx)
+    };
+    assert_eq!(drag(0, 1, -20., cx), ["[alpha.kei]", long, "delta.kei"]);
+    assert_eq!(drag(0, 1, 20., cx), [long, "[alpha.kei]", "delta.kei"]);
+    assert_eq!(drag(2, 0, -20., cx), ["[delta.kei]", long, "alpha.kei"]);
+
+    // A hand that is not quite still clicks all the same.
+    let shaky = |part: &'static str, ix: usize, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let start = window.find((part, files(&shell, cx)[ix].entity_id())).bounds().origin + point(px(8.), px(8.));
+            window.drag(start, start + point(px(4.), px(0.)), cx);
+        })
+        .unwrap();
+        tabs(&shell, cx)
+    };
+    assert_eq!(shaky("tab", 2, cx), ["delta.kei", long, "[alpha.kei]"]);
+    open_path(&folder.path().join("gamma.kei"), &shell, window, cx);
+    assert_eq!(shaky("close", 3, cx), ["delta.kei", long, "[alpha.kei]"]);
+    press("ctrl-tab", window, cx);
+
+    // The next one takes over, or else the one before.
+    press(keys!("w"), window, cx);
+    assert_eq!(tabs(&shell, cx), [&format!("[{long}]"), "alpha.kei"]);
+    press("ctrl-tab", window, cx);
+    press(keys!("w"), window, cx);
+    assert_eq!((tabs(&shell, cx), title(window, cx)), (vec![format!("[{long}]")], format!("{long} – Keikaku")));
+}
+
+#[gpui_kit::test]
+async fn many_tabs_scroll(cx: &mut TestAppContext) {
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    (0..20).for_each(|_| press(keys!("n"), window, cx));
+    let front_is_visible = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let front = shell.read(cx).front().unwrap().file.entity_id();
+            let (tab, bar) = (window.find(("tab", front)).bounds(), window.find("tabs").bounds());
+            assert!(tab.left() >= bar.left() && tab.right() <= bar.right(), "{tab:?} is not in {bar:?}");
+            assert_eq!(window.find("files").bounds().right(), window.find("menus").bounds().left() - px(12.));
+            assert!(window.find("file").visible());
+        })
+        .unwrap();
+    };
+    front_is_visible(cx);
+    press("ctrl-tab", window, cx);
+    front_is_visible(cx);
+}
+
+#[gpui_kit::test]
+async fn without_files_the_canvas_offers_some(cx: &mut TestAppContext) {
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.click(id, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    let panels = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            ["nothing-open", "canvas", "code", "code-edge"].map(|id| window.try_find(id).is_some())
+        })
+        .unwrap()
+    };
+    assert_eq!(panels(cx), [true, false, false, false]);
+    // Without a file, there is nothing to save, close or go to.
+    for keys in [keys!("s"), keys!("shift-s"), keys!("w"), "ctrl-tab"] {
+        press(keys, window, cx);
+        assert!(!cx.did_prompt_for_new_path());
+    }
+    click("file", cx);
+    click("Save", cx);
+    assert!(!cx.did_prompt_for_new_path());
+    press("escape", window, cx);
+
+    click("open-file", cx);
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    click("new-file", cx);
+    assert_eq!((panels(cx), tabs(&shell, cx)), ([false, true, true, true], vec!["[Untitled]".into()]));
+    press(keys!("w"), window, cx);
+    assert_eq!((panels(cx), title(window, cx)), ([true, false, false, false], "Keikaku".into()));
+    // The shortcuts go on working without the file that had the focus.
+    press(keys!("n"), window, cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled]"]);
+}
+
+#[gpui_kit::test]
+async fn the_folder_menu_opens_and_saves(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    let choose = |row: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.click("file", cx);
+            let (button, menu) = (window.find("file").bounds(), window.find("file-rows").bounds());
+            assert_eq!((menu.top() - button.bottom(), menu.left()), (px(8.), button.left()));
+            assert_eq!((menu.size.width, window.find(row).bounds().size.height), (px(262.), px(29.)));
+            window.click(row, cx);
+            assert!(window.try_find("file-rows").is_none(), "choosing closes the menu");
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    choose("Open", cx);
+    cx.simulate_path_prompt_response(|_| None);
+    for row in ["Save", "Save as"] {
+        choose(row, cx);
+        save_at(None, cx);
+    }
+}
+
+#[gpui_kit::test]
+async fn closed_files_are_let_go(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let file = cx.update(|cx| files(&shell, cx)[0].downgrade());
+    press(keys!("w"), window, cx);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.run_until_parked();
+    cx.update(|_| assert!(file.upgrade().is_none()));
 }
 
 /// Writes `target/large.kei`, for looking at how fast the canvas is: 3 diagrams with 100 entities

@@ -1,8 +1,21 @@
 # 10 · Tabs and saving
 
-**Status:** To do
+**Status:** Done (2026-12-30)
 
 [Back to the index](00-README.md) · Needs: [09](09-code-editor.md) · Used by: [11](11-session-and-outside-changes.md), [12](12-arranging.md), [14](14-entity-colours.md)
+
+## Result
+
+Files open, save and close in tabs, and nothing closes with unsaved changes unless the user says so. The look was checked by eye on Linux in a virtual desktop, in both variants. There, the mouse and the system's file dialogs do not work, so those are covered by UI tests only. The check by hand at the end of Tests, on the owner's desktop, is still to do.
+
+- The tab bar is made of plain elements. The kit's `TabBar` slides a filled shape from tab to tab, while the spec allows only the camera to move with an animation, and it fills other tabs under the mouse. A dragged tab moves to its new place at once.
+- The answers are written as in the spec: "Don't save", and "Save as" in the menu.
+- The app draws the questions itself on every system, with `cx.set_prompt_builder`. The UI tests turn that off, because `simulate_prompt_answer` only reaches the system's questions.
+- The app has its own notifications, because the kit's slide in and look different. They stay for 10 seconds.
+- Saving to a file that is open in another tab is refused, and so is replacing a read-only file.
+- A file named on the command line that cannot be opened now gives a notification instead of ending the app.
+- `tempfile` is now a normal dependency, for saving.
+- With 300 entities, looking for unsaved changes takes 0.9 ms per frame in a debug build.
 
 ## Goal
 

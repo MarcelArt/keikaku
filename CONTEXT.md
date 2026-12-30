@@ -10,6 +10,13 @@ A desktop app for drawing diagrams by writing code. Entity relationship diagrams
 What the user saves, opens and closes. It holds one or more diagrams, and each open file has its own tab.
 _Avoid_: Project, workspace, document
 
+**Unsaved**:
+Said of a file whose diagrams differ from what was last opened or saved. Closing it asks first.
+_Avoid_: Dirty, modified
+
+**Import**:
+A file made from an `.eraserdiagram` file. It is unsaved from the start and gets a place of its own when it is saved, so the original never changes.
+
 **Canvas**:
 The one surface that shows all the diagrams of a file.
 _Avoid_: Board, stage, workspace
