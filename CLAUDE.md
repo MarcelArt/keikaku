@@ -22,7 +22,7 @@ CI (`.github/workflows/ci.yml`) runs clippy and the tests on Linux, Windows and 
 
 ## Architecture
 
-The core is pure and the interface is thin. `colour`, `theme`, `settings`, `kei`, `diagram_kind` and `erd`, and the planned modules `layout`, `route`, `scene` and `export`, know nothing about windows and are tested with plain `#[test]`. Only `src/ui/` holds state and handles input. The plan's "Shared decisions" show how they fit together.
+The core is pure and the interface is thin. `colour`, `theme`, `settings`, `kei`, `diagram_kind`, `erd`, `layout` and `route`, and the planned modules `scene` and `export`, know nothing about windows and are tested with plain `#[test]`. Only `src/ui/` holds state and handles input. The plan's "Shared decisions" show how they fit together.
 
 - `src/main.rs` opens the window. `APP_ID` is the app's identity on every platform; keep the desktop file and the macOS bundle equal to it.
 - `src/colour.rs` has `Hex`, `NamedColour` and `Colour`, with mixing and contrast. `src/theme.rs` has `Palette`, `Theme` and `Mode`. The default theme is `themes/keikaku.json`.
@@ -30,6 +30,8 @@ The core is pure and the interface is thin. `colour`, `theme`, `settings`, `kei`
 - `src/kei.rs` is the `.kei` format: `read`, `write` and `from_eraser`. It works on text and never touches the disk. Whatever `write` makes, `read` must give back equal, so change both together and extend `round_trips`.
 - `src/diagram_kind.rs` says from the first line of the code which kind of diagram it is.
 - `src/erd/mod.rs` has what the code of an entity relationship diagram contains, and `src/erd/parse.rs` reads it with `erd::parse`. It never fails: mistakes go into `Erd::problems`, and tokens are recorded for them too. `returns_for_every_input` tries thousands of broken inputs, so add new syntax to its `EVERYTHING`.
+- `src/layout.rs` says where entities go: `layout::positions` for a whole diagram, automatic or arranged by hand, and `free_spot` for one more box. Only `arrange` calls `elkrs`, and it falls back to plain rows if that fails or panics, so a profile with `panic = "abort"` would break it.
+- `src/route.rs` has `route`, the corners of a relationship's line. Its first box is the "one" side of the pair from `layout::pairs`.
 - `src/ui/look.rs` has the global `Look`. `Look::set` is the only place that touches the kit's theme. Diagram colours come from `cx.global::<Look>().palette`, and all others from `cx.theme()`. A colour of the kit that looks wrong is missing in `kit_config`.
 - `src/ui/mod.rs` has `Shell`, the view that fills the window. The canvas fills the window, and everything else is a panel that floats on it. Make every such panel with `floating`, which gives it the common look and keeps the mouse from reaching the canvas below. Make the buttons in panels and menus with `button`, which adds the common hover and the outline for the Tab key.
 - `src/ui/theme_menu.rs` has the panel at the top right with the Mode menu.

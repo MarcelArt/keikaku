@@ -8,6 +8,10 @@ mod erd;
 // Only the tests use it so far. Step 08 opens files, and then has to remove this attribute.
 #[cfg_attr(not(test), expect(dead_code))]
 mod kei;
+#[cfg_attr(not(test), expect(dead_code, reason = "step 08 uses it"))]
+mod layout;
+#[cfg_attr(not(test), expect(dead_code, reason = "step 07 uses it"))]
+mod route;
 mod settings;
 mod theme;
 mod ui;

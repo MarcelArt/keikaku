@@ -21,7 +21,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 03 | ✅ Done | [Theme core](03-theme-core.md) | The window uses the default theme and switches between System, Light and Dark | 01, 02 |
 | 04 | ✅ Done | [ERD parser](04-erd-parser.md) | Your existing `.eraserdiagram` files parse without problems, in tests | 02, 03 |
 | 05 | ✅ Done | [The `.kei` format](05-kei-format.md) | Files with several diagrams survive a round trip, in tests | 02 |
-| 06 | To do | [Layout and routing](06-layout-and-routing.md) | Entities are arranged without overlap and lines find their way, in tests | 04 |
+| 06 | ✅ Done | [Layout and routing](06-layout-and-routing.md) | Entities are arranged without overlap and lines find their way, in tests | 04 |
 | 07 | To do | [Scene](07-scene.md) | A diagram becomes a list of shapes: entities, icons, titles and both notations | 03, 04, 06 |
 | 08 | To do | [Canvas](08-canvas.md) | A file's diagrams appear together on one canvas that pans and zooms | 05, 07 |
 | 09 | To do | [Code editor](09-code-editor.md) | Typing redraws the diagram; mistakes are underlined; clicking an entity jumps to its code | 08 |
