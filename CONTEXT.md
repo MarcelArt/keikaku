@@ -73,6 +73,24 @@ _Avoid_: Download, screenshot
 **Free area**:
 The part of the window that no panel covers. A file opens with all its diagrams in view there.
 
+### Window
+
+**Menu bar**:
+The row of menus, from File to Help, that has every command of the app. On macOS it is the system's own, at the top of the screen.
+_Avoid_: Toolbar, main menu
+
+**Code panel**:
+The panel with the code of the selected diagram, and the first mistake in it. It stands on the left or on the right of the window. The part the user types in is the editor.
+_Avoid_: Sidebar, code editor
+
+**Cheat sheet**:
+The panel that shows how to write code, by example. It opens beside the code panel and stays open while the user types.
+_Avoid_: Reference, documentation, cheatsheet
+
+**Preferences**:
+The dialog with the choices that hold for the whole app, whichever file is open, such as the side of the code panel.
+_Avoid_: Settings (those stand in brackets in the code), options
+
 ### Entity relationship diagrams
 
 **Entity**:

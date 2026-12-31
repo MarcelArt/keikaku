@@ -2,7 +2,7 @@
 
 **Status:** Done (2026-12-30)
 
-[Back to the index](00-README.md) · Needs: [13](13-diagram-list.md) · Used by: [19](19-packages-and-releases.md)
+[Back to the index](00-README.md) · Needs: [13](13-diagram-list.md) · Used by: [19](19-packages-and-releases.md), [21](21-menu-bar.md)
 
 ## Goal
 

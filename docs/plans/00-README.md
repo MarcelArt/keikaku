@@ -2,7 +2,7 @@
 
 Keikaku is a local, native app for drawing diagrams by writing code, in the manner of Eraser. This plan builds the first version: entity relationship diagrams on a shared canvas, saved as `.kei` files, with themes and export.
 
-The requirements were agreed with the owner in chat on 2026-12-30. There is no separate spec file; each step carries its part, and [Coverage](#coverage) shows where every requirement went. The decisions below are settled. Do not reopen them while implementing a step.
+The requirements were agreed with the owner in chat: those for steps 01 to 19 on 2026-12-30, and those for steps 20 to 24 on 2026-12-31. There is no separate spec file; each step carries its part, and [Coverage](#coverage) shows where every requirement went. The decisions below are settled. Do not reopen them while implementing a step.
 
 ## How to use this folder
 
@@ -10,7 +10,7 @@ Give an agent one step at a time, in order:
 
 > Implement `docs/plans/04-erd-parser.md`.
 
-Each step assumes that the steps it depends on are done and committed. Steps 01 and 02 can be done in either order.
+Each step assumes that the steps it depends on are done and committed. Steps 01 and 02 can be done in either order, and so can 23 and 24. Step 20 ends with a question to the owner, and nothing after it starts before the answer.
 
 ## Steps
 
@@ -35,6 +35,11 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 17 | ✅ Done | [Custom themes](17-custom-themes.md) | Duplicate a theme, edit its file and watch the app change | 16 |
 | 18 | ✅ Done | [Export](18-export.md) | SVG and PNG of one diagram or the whole canvas, and copy as PNG | 13 |
 | 19 | ✅ Done | [Packages and releases](19-packages-and-releases.md) | A version tag publishes for pacman, apt, Windows and macOS | 18 |
+| 20 | Open | [Design of the menu bar, Preferences and the cheat sheet](20-window-additions-design.md) | The additions in the mock-up, approved, with their values in the spec | 01 |
+| 21 | Open | [Menu bar](21-menu-bar.md) | File, Edit, View, Diagram and Help hold every command, and the folder button is gone | 18, 20 |
+| 22 | Open | [The side of the code panel](22-code-panel-side.md) | The View menu puts the code on the left or on the right, and the next start remembers it | 21 |
+| 23 | Open | [Preferences](23-preferences.md) | A dialog with the side of the code panel, the mode and the background of exports | 22 |
+| 24 | Open | [Cheat sheet](24-cheat-sheet.md) | F1 shows how to write code beside the code panel, and a click copies an example | 22 |
 
 ## Open decisions
 
@@ -56,7 +61,7 @@ These need the owner.
 
 ### Working with gpui-kit 1.2.0
 
-The interface is built on `gpui-kit`. It changes quickly, so read the vendored source in `~/.cargo/registry/src/*/` instead of relying on memory. The snippets in these files marked *compiled* were compiled and run against 1.2.0 on 2026-12-30.
+The interface is built on `gpui-kit`. It changes quickly, so read the vendored source in `~/.cargo/registry/src/*/` instead of relying on memory. The snippets in these files marked *compiled* were compiled and run against 1.2.0 on 2026-12-30, and those in steps 21 to 24 on 2026-12-31.
 
 - **The engine is the official `gpui` 0.3.0**, so read `gpui-0.3.0/`. The similar `gpui-pre-*` and `gpui-fast-*` folders belong to other versions.
 - Import everything through `gpui_kit`. Never add a `gpui*` crate to `Cargo.toml`.
@@ -76,7 +81,11 @@ code ──erd::parse──▶ Erd ──layout::arrange──▶ positions ─�
 
 The canvas and the export draw the same `Scene`, so an exported picture matches the screen.
 
-**One canvas, floating panels.** The canvas fills the window. Files, menus, code and the diagram list float on it, and each blocks the mouse for the canvas below (`.occlude()`). "Fit" and "show" use the *free area* that the panels leave.
+**One canvas, floating panels.** The canvas fills the window. Files, menus, code and the diagram list float on it, and each blocks the mouse for the canvas below (`.occlude()`). "Fit" and "show" use the *free area* that the panels leave. From step 21 on, the menu bar is the one exception: it is a strip across the top. From step 22 on, whatever changes what the panels cover goes through `Shell::change_panels`, so that no drawing ends up under one.
+
+**A command exists once.** From step 21 on, `Shell::commands` handles a command only while it is possible, and that alone decides whether the menu bar offers it or greys it out. One description of the menus feeds the kit's menu bar on Linux and Windows, and the system's on macOS.
+
+**Preferences hold for the whole app.** They are in `settings.json` and never in a file, they apply at once, and each can also be changed where it is used.
 
 **Units.** Pure modules use `Point<f32>`, `Size<f32>` and `Bounds<f32>` from `gpui_kit`, in *canvas units*: one unit is one pixel at 100% zoom. `Pixels` appears only in `src/ui/`.
 
@@ -92,7 +101,7 @@ The canvas and the export draw the same `Scene`, so an exported picture matches 
 
 **Decision records.** [0001: text files with positions apart from the code](../adr/0001-text-files-with-positions-apart-from-code.md) · [0002: Linux packages on Forgejo, other builds on GitHub](../adr/0002-linux-packages-on-forgejo-other-builds-on-github.md)
 
-**Glossary.** [File, Canvas, Diagram, Code, Placement, Layout and Arrangement](../../CONTEXT.md#files-and-diagrams) · [Entity, Attribute, Relationship and Notation](../../CONTEXT.md#entity-relationship-diagrams) · [Theme, Variant, Palette, Mode and Named colour](../../CONTEXT.md#appearance)
+**Glossary.** [File, Canvas, Diagram, Code, Placement, Layout and Arrangement](../../CONTEXT.md#files-and-diagrams) · [Menu bar, Code panel, Cheat sheet and Preferences](../../CONTEXT.md#window) · [Entity, Attribute, Relationship and Notation](../../CONTEXT.md#entity-relationship-diagrams) · [Theme, Variant, Palette, Mode and Named colour](../../CONTEXT.md#appearance)
 
 ## Coverage
 
@@ -124,6 +133,17 @@ The canvas and the export draw the same `Scene`, so an exported picture matches 
 | SVG and PNG export of a diagram or the canvas; copy as PNG | 18 |
 | Tests on Linux, Windows and macOS | 02 |
 | pacman, apt, Windows and macOS downloads | 19 |
+| The additions of steps 21 to 24 are approved as a mock-up first | 20 |
+| Menu bar at the top with File, Edit, View, Diagram and Help; the system's own on macOS | 21 |
+| The folder button goes; `+`, Theme, Mode and Export stay | 21 |
+| "Report a problem" and "About Keikaku" | 21 |
+| Commands that are not possible are greyed out; Undo acts where the user was working | 21 |
+| The code panel on the left or on the right, switched in the View menu and remembered | 22 |
+| Only the code panel changes sides; the dock, the notifications and the drawing adjust | 22 |
+| Preferences dialog with the side, the mode and the background of exports; room for more settings | 23 |
+| Cheat sheet: entities, attributes, relationships, colours, icons, sizes, notation, titles and comments, by example | 24 |
+| It floats beside the code with a close button, stays open while typing, and the drawing makes room | 24 |
+| A click copies an example; opens from the Help menu, with F1 and from the code panel; closed at every start | 24 |
 
 ## Left for later
 
@@ -134,3 +154,7 @@ The canvas and the export draw the same `Scene`, so an exported picture matches 
 - Autosave, sharing and AI features
 - `styleMode`, `typeface` and `legend` having an effect
 - Signed Windows and macOS builds
+- Find in code, and hiding the code panel
+- Choosing the theme in Preferences
+- Cheat sheets for other diagram kinds
+- The global menu of KDE, which GPUI 0.3.0 has no way to use
