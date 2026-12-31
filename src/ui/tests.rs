@@ -32,13 +32,14 @@ use super::{
     code_editor::{self, Highlighter},
     free_area,
     look::{Look, hsla},
+    menu_bar::MoveCodePanel,
     open_file::{DiagramId, OpenDiagram, OpenFile},
 };
 use crate::{
     colour::{Hex, NamedColour},
     kei::{self, KeiFile},
     scene::Shape,
-    settings::Settings,
+    settings::{Settings, Side},
     theme::{self, Mode, Palette, Theme},
 };
 
@@ -1399,6 +1400,159 @@ async fn starts_with_the_saved_width(cx: &mut TestAppContext) {
         assert_all_in_view(file(&shell, cx), window, cx);
     })
     .unwrap();
+}
+
+/// Puts the code panel on the other side, as the View menu does.
+fn move_code(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| window.dispatch_action(Box::new(MoveCodePanel), cx));
+}
+
+fn code_on_the_right() -> Settings {
+    Settings { code_side: Side::Right, ..Settings::default() }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_code_panel_changes_sides(cx: &mut TestAppContext) {
+    const PANELS: [&str; 6] = ["files", "menus", "code", "code-edge", "diagram-list", "zoom"];
+    let (window, _) = open(cx).await;
+    let places = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| (PANELS.map(|id| window.find(id).bounds()), free_area(window, cx)))
+    };
+    let checked = |cx: &mut TestAppContext| {
+        menu_rows(2, window, cx);
+        let checked = step(window, cx, |window, _| {
+            let row = window.within("popup-menu").find(5usize);
+            assert_eq!(row.label(), Some("Code panel on the right"));
+            row.checked() == Some(true)
+        });
+        press("escape", window, cx);
+        checked
+    };
+    let at_first = places(cx);
+    assert!(!checked(cx));
+
+    use_row(2, 5, window, cx);
+    let (now, free) = places(cx);
+    let [files, menus, code, edge, list, zoom] = now;
+    assert_eq!((code.size, code.right()), (at_first.0[2].size, px(1200. - 12.)));
+    assert_eq!((code.size.width, code.top()), (px(412.), at_first.0[2].top()));
+    // Most of the strip lies outside of the panel, on the side of the canvas.
+    assert_eq!((edge.left(), edge.right()), (code.left() - px(6.), code.left() + px(2.)));
+    assert_eq!((free.size, free.left(), free.top()), (at_first.1.size, 12., at_first.1.top()));
+    assert_eq!(free.right(), code.left().as_f32() - 12.);
+    assert!(((list.left() + zoom.right()).as_f32() / 2. - free.center().x).abs() <= 1.);
+    assert_eq!([files, menus], at_first.0[..2]);
+    assert!(checked(cx));
+    cx.update(|cx| assert_eq!(saved(cx).code_side, Side::Right));
+
+    use_row(2, 5, window, cx);
+    assert_eq!(places(cx), at_first);
+    assert!(!checked(cx));
+    cx.update(|cx| assert_eq!(saved(cx).code_side, Side::Left));
+
+    // It is possible without a file too.
+    press(keys!("w"), window, cx);
+    use_row(2, 5, window, cx);
+    assert!(checked(cx));
+    cx.update(|cx| assert_eq!(saved(cx).code_side, Side::Right));
+}
+
+#[gpui_kit::test]
+async fn starts_on_the_saved_side(cx: &mut TestAppContext) {
+    let (window, shell) = open_with(code_on_the_right(), cx).await;
+    step(window, cx, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("code").bounds().right(), px(1200. - 12.));
+        assert_all_in_view(file(&shell, cx), window, cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_drawing_moves_along(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let all_in_view = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| assert_all_in_view(file(&shell, cx), window, cx));
+    };
+    all_in_view(cx);
+    move_code(window, cx);
+    all_in_view(cx);
+
+    step(window, cx, |window, cx| {
+        let position = free_area(window, cx).center().map(px);
+        let delta = ScrollDelta::Pixels(point(px(-70.), px(40.)));
+        let before = file(&shell, cx).camera;
+        window.dispatch_event(ScrollEvent { position, delta, ..Default::default() }.to_platform_input(), cx);
+        assert_eq!(file(&shell, cx).camera.pan, before.pan + point(-70., 40.));
+    });
+    let in_the_middle = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| {
+            let camera = file(&shell, cx).camera;
+            (camera.to_canvas(free_area(window, cx).center()), camera.zoom)
+        })
+    };
+    let before = in_the_middle(cx);
+    move_code(window, cx);
+    let after = in_the_middle(cx);
+    assert_close(after.0, before.0);
+    assert_eq!(after.1, before.1);
+}
+
+#[gpui_kit::test]
+async fn other_files_move_along(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    step(window, cx, |window, cx| {
+        let example = kei::read(EXAMPLE).unwrap();
+        shell.update(cx, |shell, cx| shell.add_untitled("other", example, window, cx));
+    });
+    assert_eq!(tabs(&shell, cx), ["test", "[other]"]);
+    move_code(window, cx);
+    press("ctrl-tab", window, cx);
+    step(window, cx, |window, cx| {
+        assert_eq!(file(&shell, cx).name, "test");
+        assert_all_in_view(file(&shell, cx), window, cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn the_width_can_be_dragged_on_both_sides(cx: &mut TestAppContext) {
+    // `width_is_remembered` drags it on the left.
+    let (window, shell) = open_with(code_on_the_right(), cx).await;
+    step(window, cx, |window, cx| {
+        window.render_frame(cx);
+        let camera = file(&shell, cx).camera;
+        for (by, width) in [(-100., 512.), (700., 300.), (-700., 720.)] {
+            let start = window.find("code-edge").bounds().center();
+            window.drag(start, start + point(px(by), px(0.)), cx);
+            window.render_frame(cx);
+            let code = window.find("code").bounds();
+            assert_eq!((code.size.width, code.right()), (px(width), px(1200. - 12.)));
+            assert_eq!(saved(cx).code_width, width);
+            assert_eq!(free_area(window, cx).right(), code.left().as_f32() - 12.);
+        }
+        assert_eq!(file(&shell, cx).camera, camera);
+    });
+}
+
+#[gpui_kit::test]
+async fn notifications_stand_beside_the_code(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open_with(code_on_the_right(), cx).await;
+    open_path(&folder.path().join("gone.kei"), &shell, window, cx);
+    assert_eq!(notifications(window, cx), ["Could not open gone.kei. There is no such file."]);
+    let place = |cx: &mut TestAppContext| {
+        step(window, cx, |window, cx| {
+            let bounds = window.find_all_by_role(Role::Alert)[0].bounds();
+            assert_eq!((bounds.size.width, bounds.bottom()), (px(330.), px(800. - 58.)));
+            (bounds.right().as_f32(), free_area(window, cx).right())
+        })
+    };
+    let (right, free) = place(cx);
+    assert_eq!((right, free), (free, 1200. - 12. - 412. - 12.));
+    // Without an open file, there is no code panel.
+    press(keys!("w"), window, cx);
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+    assert_eq!(place(cx).0, 1200. - 12.);
 }
 
 #[gpui_kit::test]
@@ -4558,8 +4712,18 @@ async fn without_a_file_few_commands_are_possible(cx: &mut TestAppContext) {
     let mut rows = all_rows(window, cx);
     rows.retain(|row| !row.starts_with('('));
     // The kit always opens a submenu that has rows, also if none of them is possible.
-    let possible =
-        ["New file", "Open", "Open recent", "Export", "Quit", "Copy", "Mode", "Report a problem", "About Keikaku"];
+    let possible = [
+        "New file",
+        "Open",
+        "Open recent",
+        "Export",
+        "Quit",
+        "Copy",
+        "Code panel on the right",
+        "Mode",
+        "Report a problem",
+        "About Keikaku",
+    ];
     assert_eq!(rows, possible);
     nothing_to_export(cx);
 }
@@ -4715,7 +4879,7 @@ async fn exports_from_the_menu_bar(cx: &mut TestAppContext) {
 async fn the_mode_is_chosen_from_the_menu_bar(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
     let checked = |cx: &mut TestAppContext| {
-        submenu_rows(2, 5, window, cx);
+        submenu_rows(2, 7, window, cx);
         let checked = step(window, cx, |window, _| {
             let mut rows = window.within("submenu").find_all_by_role(Role::MenuItem);
             rows.retain(|row| row.checked() == Some(true));
@@ -4725,7 +4889,7 @@ async fn the_mode_is_chosen_from_the_menu_bar(cx: &mut TestAppContext) {
         checked
     };
     assert_eq!(checked(cx), ["System"]);
-    use_submenu(2, 5, 2, window, cx);
+    use_submenu(2, 7, 2, window, cx);
     cx.update(|cx| {
         assert_eq!(cx.theme().background, hsla(Theme::default().dark.unwrap().background));
         assert_eq!(saved(cx).mode, Mode::Dark);

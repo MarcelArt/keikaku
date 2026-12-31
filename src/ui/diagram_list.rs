@@ -386,11 +386,12 @@ impl Render for DiagramList {
             .tooltip(|window, cx| Tooltip::new("Add diagram").build(window, cx))
             .on_click(cx.listener(|list, _, window, cx| list.add(window, cx)));
         let list = row_panel("diagrams", diagrams, &self.scroll, [add.into_any_element()], cx);
-        // In the middle of the space beside the code panel.
+        let free = free_area(window, cx);
+        // In the middle of the free area.
         div()
             .absolute()
-            .left(px(free_area(window, cx).left()))
-            .right(px(EDGE))
+            .left(px(free.left()))
+            .w(px(free.size.width))
             .bottom(px(EDGE))
             .flex()
             .justify_center()

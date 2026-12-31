@@ -17,12 +17,18 @@ use super::{
     question,
     tabs::{self, CloseTab, New, Open, Save, SaveAs},
 };
-use crate::{settings::Settings, theme::Mode};
+use crate::{
+    settings::{Settings, Side},
+    theme::Mode,
+};
 
 // A menu needs an action of its own for a command whose existing one is bound to a bare key, such as
 // `diagram_list::Delete`. macOS makes the first shortcut of an action the one of its row, and that works
 // everywhere, also in the code.
-gpui_kit::actions!(menu_bar, [AddDiagram, DeleteDiagram, ResetLayout, ClearRecent, ReportProblem, About]);
+gpui_kit::actions!(
+    menu_bar,
+    [AddDiagram, DeleteDiagram, ResetLayout, MoveCodePanel, ClearRecent, ReportProblem, About]
+);
 
 /// Opens one of the recent files.
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -38,12 +44,14 @@ pub struct ChooseMode(pub Mode);
 struct Shown {
     recent: Vec<PathBuf>,
     mode: Mode,
+    /// Where the code panel stands.
+    side: Side,
 }
 
 impl Shown {
     fn now(cx: &App) -> Self {
-        let Settings { recent, mode, .. } = &cx.global::<Config>().settings;
-        Self { recent: recent.clone(), mode: *mode }
+        let Settings { recent, mode, code_side, .. } = &cx.global::<Config>().settings;
+        Self { recent: recent.clone(), mode: *mode, side: *code_side }
     }
 
     /// The menus from left to right. macOS has a menu for the app itself, before the others.
@@ -90,6 +98,8 @@ impl Shown {
             MenuItem::action("Zoom out", ZoomOut),
             MenuItem::action("100%", ActualSize),
             MenuItem::action("Show all", ShowAll),
+            line(),
+            MenuItem::action("Code panel on the right", MoveCodePanel).checked(self.side == Side::Right),
             line(),
             MenuItem::submenu(Menu::new("Mode").items(modes)),
         ];
@@ -195,10 +205,10 @@ mod tests {
     use gpui_kit::{Menu, MenuItem};
 
     use super::Shown;
-    use crate::theme::Mode;
+    use crate::{settings::Side, theme::Mode};
 
     fn shown(recent: &[&str]) -> Shown {
-        Shown { recent: recent.iter().map(Into::into).collect(), mode: Mode::Light }
+        Shown { recent: recent.iter().map(Into::into).collect(), mode: Mode::Light, side: Side::Left }
     }
 
     /// The rows of a menu, with `–` for a line. The rows of a submenu follow its name.
@@ -246,8 +256,19 @@ mod tests {
         "Quit",
     ];
     const EDIT: [&str; 8] = ["Undo", "Redo", "–", "Cut", "Copy", "Paste", "–", "Select all"];
-    const VIEW: [&str; 9] =
-        ["Zoom in", "Zoom out", "100%", "Show all", "–", "Mode", "Mode ▸ System", "Mode ▸ Light ✓", "Mode ▸ Dark"];
+    const VIEW: [&str; 11] = [
+        "Zoom in",
+        "Zoom out",
+        "100%",
+        "Show all",
+        "–",
+        "Code panel on the right",
+        "–",
+        "Mode",
+        "Mode ▸ System",
+        "Mode ▸ Light ✓",
+        "Mode ▸ Dark",
+    ];
     const DIAGRAM: [&str; 5] = ["Add diagram", "Rename", "Delete", "–", "Reset layout"];
 
     fn assert_menus(mac: bool, expected: &[(&str, &[&str])]) {
@@ -283,6 +304,17 @@ mod tests {
             ("Help", &["Report a problem"]),
         ];
         assert_menus(true, &menus);
+    }
+
+    #[test]
+    fn the_side_of_the_code_panel_is_checked() {
+        for (side, row) in [(Side::Left, "Code panel on the right"), (Side::Right, "Code panel on the right ✓")] {
+            for mac in [false, true] {
+                let menus = described(&Shown { side, ..shown(&[]) }.menus(mac));
+                let (_, view) = menus.iter().find(|(title, _)| title == "View").unwrap();
+                assert_eq!(view[5], row);
+            }
+        }
     }
 
     #[test]

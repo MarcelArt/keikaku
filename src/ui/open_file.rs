@@ -541,6 +541,16 @@ impl OpenFile {
         self.fitted = true;
     }
 
+    /// Keeps what is in the middle of the free area there, while the free area changes.
+    pub fn stay_in(&mut self, before: Bounds<f32>, now: Bounds<f32>) {
+        if self.fitted {
+            self.fit(now);
+        } else {
+            let by = now.center() - before.center();
+            self.move_camera(Camera { pan: self.camera.pan + by, ..self.camera });
+        }
+    }
+
     /// Moves the camera at once, wherever it was on its way to.
     pub fn move_camera(&mut self, to: Camera) {
         (self.camera, self.flight, self.fitted) = (to, None, false);

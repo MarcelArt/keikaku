@@ -15,6 +15,36 @@ const FILE: &str = "settings.json";
 /// How many recent files are remembered.
 const RECENT: usize = 10;
 
+/// Where the code panel stands in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Left,
+    Right,
+}
+
+impl Side {
+    #[cfg_attr(not(test), expect(dead_code, reason = "the Preferences dialog offers them"))]
+    pub const ALL: [Side; 2] = [Self::Left, Self::Right];
+
+    /// The name in the Preferences dialog.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the Preferences dialog shows it"))]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    pub fn other(self) -> Side {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// Fields that a file lacks get their default, so files from older versions keep loading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +52,7 @@ pub struct Settings {
     /// The name of the theme in use.
     pub theme: String,
     pub mode: Mode,
+    pub code_side: Side,
     /// The width of the code panel in pixels.
     pub code_width: f32,
     /// Whether exported pictures have no background.
@@ -39,6 +70,7 @@ impl Default for Settings {
         Self {
             theme: "Keikaku".into(),
             mode: Mode::default(),
+            code_side: Side::default(),
             code_width: 412.,
             transparent_background: false,
             recent: Vec::new(),
@@ -93,7 +125,7 @@ pub fn folder() -> PathBuf {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{FILE, Settings};
+    use super::{FILE, Settings, Side};
     use crate::theme::Mode;
 
     #[test]
@@ -103,6 +135,7 @@ mod tests {
         let settings = Settings {
             theme: "Gruvbox".into(),
             mode: Mode::Dark,
+            code_side: Side::Right,
             code_width: 512.5,
             transparent_background: true,
             recent: vec!["/plans/b.kei".into(), "/plans/größe 表.kei".into()],
@@ -151,6 +184,12 @@ mod tests {
         // As the first versions wrote it.
         let old = load(r#"{"theme": "Keikaku", "mode": "light", "code_width": 500.0}"#);
         assert_eq!((old.recent.len(), old.tabs.len(), &old.active), (0, 0, &None));
-        assert_eq!((old.mode, old.code_width), (Mode::Light, 500.));
+        assert_eq!((old.mode, old.code_side, old.code_width), (Mode::Light, Side::Left, 500.));
+    }
+
+    #[test]
+    fn sides_have_names_and_opposites() {
+        assert_eq!(Side::ALL.map(Side::name), ["Left", "Right"]);
+        assert_eq!(Side::ALL.map(Side::other), [Side::Right, Side::Left]);
     }
 }

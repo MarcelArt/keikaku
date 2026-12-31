@@ -27,7 +27,13 @@ mod theme_menu;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, fs, ops::RangeInclusive, path::PathBuf, rc::Rc};
+use std::{
+    borrow::Cow,
+    fs,
+    ops::{Range, RangeInclusive},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -36,13 +42,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, Subscription,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, Subscription,
     TestSupportExt as _, Window, black, div, point, px,
 };
 
 use crate::{
     disk,
-    settings::Settings,
+    settings::{Settings, Side},
     theme::{Catalogue, Theme},
     watch::Watch,
 };
@@ -51,7 +57,8 @@ use diagram_list::{DiagramList, Rename};
 use export_menu::Export;
 use look::Look;
 use menu_bar::{
-    About, AddDiagram, ChooseMode, ClearRecent, DeleteDiagram, MenuBar, OpenRecent, ReportProblem, ResetLayout,
+    About, AddDiagram, ChooseMode, ClearRecent, DeleteDiagram, MenuBar, MoveCodePanel, OpenRecent, ReportProblem,
+    ResetLayout,
 };
 use notification::Notifications;
 use open_file::OpenFile;
@@ -71,8 +78,8 @@ const BOTTOM: f32 = 58.;
 const CODE_TOP: f32 = STRIP + 62.;
 /// How wide the code panel can be.
 const CODE_WIDTHS: RangeInclusive<f32> = 300.0..=720.0;
-/// How wide the strip at the code panel's right edge is that can be dragged, and how much of it
-/// lies on the panel. The rest is outside, where it leaves the scrollbar alone.
+/// How wide the strip is that can be dragged, at the edge of the code panel that faces the canvas, and
+/// how much of it lies on the panel. The rest is outside, where it leaves the scrollbar alone.
 const HANDLE: f32 = 8.;
 const HANDLE_INSIDE: f32 = 2.;
 
@@ -285,6 +292,9 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &tabs::Open, window, cx| shell.open(window, cx)))
             .on_action(command(cx, |shell, OpenRecent(path), window, cx| shell.open_recent(path, window, cx)))
             .on_action(cx.listener(|_, _: &ClearRecent, _, cx| Config::change(cx, |settings| settings.recent.clear())))
+            .on_action(cx.listener(|shell, _: &MoveCodePanel, window, cx| {
+                shell.set_code_side(cx.global::<Config>().settings.code_side.other(), window, cx);
+            }))
             .on_action(cx.listener(|_, ChooseMode(mode), window, cx| theme_menu::choose_mode(*mode, window, cx)))
             .on_action(|_: &ReportProblem, _, cx| cx.open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new")))
             .on_action(cx.listener(|_, _: &About, window, cx| menu_bar::about(window, cx)));
@@ -335,13 +345,33 @@ impl Shell {
         }
     }
 
+    /// Changes what the panels cover. Every drawing moves along with the free area.
+    fn change_panels(&mut self, window: &Window, cx: &mut Context<Self>, change: impl FnOnce(&mut App)) {
+        let before = free_area(window, cx);
+        change(cx);
+        let now = free_area(window, cx);
+        // Not only the file in front, because the others have cameras too.
+        for tab in &self.tabs {
+            tab.file.update(cx, |file, cx| {
+                file.stay_in(before, now);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// Puts the code panel on one side of the window.
+    pub fn set_code_side(&mut self, side: Side, window: &Window, cx: &mut Context<Self>) {
+        self.change_panels(window, cx, |cx| Config::change(cx, |settings| settings.code_side = side));
+    }
+
     /// The code of the selected diagram, or an empty panel if there is none.
     fn code_panel(&self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let diagram = tab.file.read(cx).selected_diagram();
         let shown = diagram.map(|diagram| (diagram.editor.clone(), diagram.erd.problems.first().cloned()));
         let content = shown.map(|(editor, problem)| code_editor::content(&editor, problem, window, cx));
         floating(div(), cx)
-            .left(px(EDGE))
+            .left(px(code_span(window, cx).start))
             .top(px(CODE_TOP))
             .bottom(px(EDGE))
             .w(px(code_width(cx)))
@@ -352,8 +382,12 @@ impl Shell {
     }
 
     /// The strip that changes the width of the code panel.
-    fn code_edge(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let edge = EDGE + code_width(cx);
+    fn code_edge(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let code = code_span(window, cx);
+        let (edge, left) = match cx.global::<Config>().settings.code_side {
+            Side::Left => (code.end, code.end - HANDLE_INSIDE),
+            Side::Right => (code.start, code.start + HANDLE_INSIDE - HANDLE),
+        };
         let resizing = self.resizing.is_some();
         let shell = cx.entity();
         // The pointer leaves the strip while it is dragged, so the whole window is followed.
@@ -366,9 +400,9 @@ impl Shell {
                 window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
                 window.on_mouse_event({
                     let shell = shell.clone();
-                    move |event: &MouseMoveEvent, phase, _, cx| {
+                    move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
-                            shell.update(cx, |shell, cx| shell.resize(event, cx));
+                            shell.update(cx, |shell, cx| shell.resize(event, window, cx));
                         }
                     }
                 });
@@ -382,7 +416,7 @@ impl Shell {
         div()
             .absolute()
             .occlude()
-            .left(px(edge - HANDLE_INSIDE))
+            .left(px(left))
             .top(px(CODE_TOP))
             .bottom(px(EDGE))
             .w(px(HANDLE))
@@ -399,13 +433,17 @@ impl Shell {
             )
     }
 
-    fn resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn resize(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(offset) = self.resizing else { return };
         // The button may have been released where the window did not notice.
         if event.pressed_button != Some(MouseButton::Left) {
             return self.stop_resizing(cx);
         }
-        let width = event.position.x.as_f32() + offset - EDGE;
+        let edge = event.position.x.as_f32() + offset;
+        let width = match cx.global::<Config>().settings.code_side {
+            Side::Left => edge - EDGE,
+            Side::Right => window.viewport_size().width.as_f32() - EDGE - edge,
+        };
         // `stop_resizing` saves it.
         cx.global_mut::<Config>().settings.code_width = width.clamp(*CODE_WIDTHS.start(), *CODE_WIDTHS.end());
         cx.notify();
@@ -449,6 +487,11 @@ impl Render for Shell {
             .gap(px(EDGE))
             .child(self.files_panel(window, cx))
             .child(theme_menu::panel(export, window, cx));
+        // Without an open file, there is no code panel to stand beside.
+        let window_width = window.viewport_size().width.as_f32();
+        let end = if self.front.is_some() { free_area(window, cx).right() } else { window_width - EDGE };
+        let notifications =
+            div().absolute().right(px(window_width - end)).bottom(px(BOTTOM)).child(self.notifications.clone());
         let Some(tab) = self.front() else {
             let nothing_open = self.nothing_open(window, cx);
             return whole
@@ -456,7 +499,7 @@ impl Render for Shell {
                 .child(nothing_open)
                 .child(self.menu_bar.clone())
                 .child(top)
-                .child(self.notifications.clone());
+                .child(notifications);
         };
         whole
             .child(tab.canvas.clone())
@@ -466,8 +509,8 @@ impl Render for Shell {
             .child(tab.list.clone())
             // The last one with buttons, because the Tab key goes no further than the code, where it indents.
             .child(self.code_panel(tab, window, cx))
-            .child(self.code_edge(cx))
-            .child(self.notifications.clone())
+            .child(self.code_edge(window, cx))
+            .child(notifications)
     }
 }
 
@@ -500,11 +543,29 @@ fn code_width(cx: &App) -> f32 {
     cx.global::<Config>().settings.code_width.clamp(*CODE_WIDTHS.start(), *CODE_WIDTHS.end())
 }
 
+/// From the left to the right edge of the code panel.
+fn code_span(window: &Window, cx: &App) -> Range<f32> {
+    let width = code_width(cx);
+    let start = match cx.global::<Config>().settings.code_side {
+        Side::Left => EDGE,
+        Side::Right => window.viewport_size().width.as_f32() - EDGE - width,
+    };
+    start..start + width
+}
+
+/// The space beside the code panel.
+fn beside_code(window: &Window, cx: &App) -> Range<f32> {
+    let code = code_span(window, cx);
+    match cx.global::<Config>().settings.code_side {
+        Side::Left => code.end + EDGE..window.viewport_size().width.as_f32() - EDGE,
+        Side::Right => EDGE..code.start - EDGE,
+    }
+}
+
 /// The part of the window that no panel covers.
 fn free_area(window: &Window, cx: &App) -> Bounds<f32> {
-    let window = window.viewport_size().map(Pixels::as_f32);
-    let start = point(EDGE + code_width(cx) + EDGE, TOP);
-    Bounds::from_corners(start, point(window.width - EDGE, window.height - BOTTOM))
+    let Range { start, end } = beside_code(window, cx);
+    Bounds::from_corners(point(start, TOP), point(end, window.viewport_size().height.as_f32() - BOTTOM))
 }
 
 /// A panel with a row of `tabs`, which scrolls sideways if there are too many of them, and with

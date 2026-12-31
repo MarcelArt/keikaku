@@ -1,6 +1,6 @@
 # 22 · The side of the code panel
 
-**Status:** Open
+**Status:** Done (2026-12-31)
 
 [Back to the index](00-README.md) · Needs: [21](21-menu-bar.md) · Used by: [23](23-preferences.md), [24](24-cheat-sheet.md)
 

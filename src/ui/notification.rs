@@ -1,4 +1,4 @@
-//! Messages at the bottom right, such as why a file could not be saved.
+//! Messages at the bottom right of the free area, such as why a file could not be saved.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -6,12 +6,12 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, FontWeight, Role, SharedString, Task, TestSupportExt as _, Window, div, px, relative};
 
-use super::{BOTTOM, EDGE, NOTIFICATIONS, buttons::button, floating};
+use super::{NOTIFICATIONS, buttons::button, floating};
 
 /// How long a notification stays.
 const SHOWN: Duration = Duration::from_secs(10);
 
-/// The notifications on screen, the latest at the bottom.
+/// The notifications on screen, the latest at the bottom. `Shell` gives them their place.
 #[derive(Default)]
 pub struct Notifications {
     shown: Vec<Notification>,
@@ -66,7 +66,7 @@ impl Notifications {
 impl Render for Notifications {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown.iter().map(|shown| shown.panel(window, cx).into_any_element()).collect::<Vec<_>>();
-        div().absolute().right(px(EDGE)).bottom(px(BOTTOM)).w(px(330.)).flex().flex_col().gap(px(8.)).children(shown)
+        div().w(px(330.)).flex().flex_col().gap(px(8.)).children(shown)
     }
 }
 
