@@ -18,7 +18,7 @@ _Avoid_: Dirty, modified
 A file made from an `.eraserdiagram` file. It is unsaved from the start and gets a place of its own when it is saved, so the original never changes.
 
 **Recent file**:
-One of the ten files that were opened or saved last. The folder menu offers them.
+One of the ten files that were opened or saved last. The File menu offers them.
 
 **Reload**:
 Taking over what another program wrote into an open file. It asks first if the file is unsaved.

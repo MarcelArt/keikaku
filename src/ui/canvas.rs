@@ -3,7 +3,10 @@
 use std::{rc::Rc, sync::LazyLock, time::Instant};
 
 use gpui_kit::base::Popover;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{Redo, Undo},
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, App, BorderStyle, Bounds, Context, DispatchPhase, Empty, Entity, EventEmitter, FocusHandle, Focusable,
@@ -24,7 +27,7 @@ use super::{
 };
 use crate::scene::{Font, Scene, Shape, towards};
 
-gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, Undo, Redo, CancelDrag, ClosePicker]);
+gpui_kit::actions!(canvas, [ZoomIn, ZoomOut, ActualSize, ShowAll, CancelDrag, ClosePicker]);
 
 /// Where the canvas's shortcuts apply.
 pub const CONTEXT: &str = "Canvas";
@@ -129,12 +132,25 @@ impl Canvas {
         self.keep_hold(window, cx);
     }
 
-    fn show_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Moves the camera so that every diagram is in view.
+    pub fn show_all(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.file.update(cx, |file, cx| {
             file.fit(free_area(window, cx));
             cx.notify();
         });
         self.keep_hold(window, cx);
+    }
+
+    pub fn zoom_in(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.zoom(window, cx, |zoom| zoom * ZOOM_STEP);
+    }
+
+    pub fn zoom_out(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.zoom(window, cx, |zoom| zoom / ZOOM_STEP);
+    }
+
+    pub fn actual_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.zoom(window, cx, |_| 1.);
     }
 
     /// Zooms around the middle of the free area.
@@ -327,6 +343,14 @@ impl Canvas {
         }
     }
 
+    /// Makes the layout of the selected diagram automatic again.
+    pub fn reset_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.file.read(cx).selected;
+        if let Some(diagram) = selected.filter(|_| self.at_rest()) {
+            self.reset_layout(diagram, window, cx);
+        }
+    }
+
     fn reset_layout(&mut self, diagram: DiagramId, window: &mut Window, cx: &mut Context<Self>) {
         self.file.update(cx, |file, cx| file.reset_layout(diagram, cx));
         // The button that had the focus is gone now, and undoing has to work.
@@ -437,6 +461,7 @@ impl Canvas {
         let press = |canvas: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
             canvas.press(event, cx);
         };
+        let (can_undo, can_redo) = (self.file.read(cx).can_undo(), self.file.read(cx).can_redo());
         div()
             .size_full()
             .bg(cx.theme().background)
@@ -444,12 +469,9 @@ impl Canvas {
             .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|canvas, _: &ZoomIn, window, cx| canvas.zoom(window, cx, |zoom| zoom * ZOOM_STEP)))
-            .on_action(cx.listener(|canvas, _: &ZoomOut, window, cx| canvas.zoom(window, cx, |zoom| zoom / ZOOM_STEP)))
-            .on_action(cx.listener(|canvas, _: &ActualSize, window, cx| canvas.zoom(window, cx, |_| 1.)))
-            .on_action(cx.listener(|canvas, _: &ShowAll, window, cx| canvas.show_all(window, cx)))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
+            // Only while there is something to undo, because the menu bar offers what is handled.
+            .when(can_undo, |surface| surface.on_action(cx.listener(Self::undo)))
+            .when(can_redo, |surface| surface.on_action(cx.listener(Self::redo)))
             .on_action(cx.listener(Self::cancel_drag))
             .on_key_down(cx.listener(|canvas, event: &KeyDownEvent, _, _| {
                 canvas.space |= event.keystroke.key == "space";

@@ -17,6 +17,7 @@ mod colour_picker;
 mod diagram_list;
 mod export_menu;
 mod look;
+mod menu_bar;
 mod notification;
 mod open_file;
 mod question;
@@ -28,10 +29,13 @@ mod tests;
 
 use std::{borrow::Cow, fs, ops::RangeInclusive, path::PathBuf, rc::Rc};
 
-use gpui_kit::component::{ActiveTheme as _, input::ShowCompletions};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{Redo, ShowCompletions, Undo},
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
+    Action, AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, Subscription,
     TestSupportExt as _, Window, black, div, point, px,
 };
@@ -42,20 +46,29 @@ use crate::{
     theme::{Catalogue, Theme},
     watch::Watch,
 };
+use canvas::{ActualSize, Canvas, ShowAll, ZoomIn, ZoomOut};
+use diagram_list::{DiagramList, Rename};
+use export_menu::Export;
 use look::Look;
+use menu_bar::{
+    About, AddDiagram, ChooseMode, ClearRecent, DeleteDiagram, MenuBar, OpenRecent, ReportProblem, ResetLayout,
+};
 use notification::Notifications;
 use open_file::OpenFile;
 use tabs::Tab;
 
 gpui_kit::actions!(keikaku, [Quit]);
 
-/// Between the panels and the window's edges.
+/// The height of the menu bar, which is a strip across the window's top. On macOS, the system shows the
+/// menus.
+const STRIP: f32 = if cfg!(target_os = "macos") { 0. } else { 30. };
+/// Between the panels and the window's edges, or the menu bar.
 const EDGE: f32 = 12.;
-/// How much of the window the panels at its top and at its bottom take up.
-const TOP: f32 = 54.;
+/// How much of the window the menu bar and the panels at its top take up, and the panels at its bottom.
+const TOP: f32 = STRIP + 54.;
 const BOTTOM: f32 = 58.;
 /// From the window's top to the code panel.
-const CODE_TOP: f32 = 62.;
+const CODE_TOP: f32 = STRIP + 62.;
 /// How wide the code panel can be.
 const CODE_WIDTHS: RangeInclusive<f32> = 300.0..=720.0;
 /// How wide the strip at the code panel's right edge is that can be dragged, and how much of it
@@ -94,6 +107,10 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     cx.set_global(config);
     question::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
+    if !cfg!(target_os = "macos") {
+        // Before the others, because the menu bar shows the shortcut that was bound last.
+        cx.bind_keys([KeyBinding::new("ctrl-y", Redo, on_canvas)]);
+    }
     cx.bind_keys([
         KeyBinding::new(keys!("q"), Quit, None),
         KeyBinding::new(keys!("n"), tabs::New, None),
@@ -104,19 +121,20 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new(keys!("shift-e"), export_menu::ShowExportMenu, None),
         KeyBinding::new("ctrl-tab", tabs::NextTab, None),
         KeyBinding::new("ctrl-shift-tab", tabs::PreviousTab, None),
-        KeyBinding::new(keys!("="), canvas::ZoomIn, on_canvas),
-        KeyBinding::new(keys!("-"), canvas::ZoomOut, on_canvas),
-        KeyBinding::new(keys!("0"), canvas::ActualSize, on_canvas),
-        KeyBinding::new(keys!("1"), canvas::ShowAll, on_canvas),
-        // In the code, the kit has the same shortcuts for what was typed.
-        KeyBinding::new(keys!("z"), canvas::Undo, on_canvas),
-        KeyBinding::new(keys!("shift-z"), canvas::Redo, on_canvas),
+        KeyBinding::new(keys!("="), ZoomIn, on_canvas),
+        KeyBinding::new(keys!("-"), ZoomOut, on_canvas),
+        KeyBinding::new(keys!("0"), ActualSize, on_canvas),
+        KeyBinding::new(keys!("1"), ShowAll, on_canvas),
+        // In the code, the kit has the same shortcuts for what was typed. The actions are the same too, so
+        // that the menu bar needs only one row for both.
+        KeyBinding::new(keys!("z"), Undo, on_canvas),
+        KeyBinding::new(keys!("shift-z"), Redo, on_canvas),
         // Everywhere, because a click on an entity gives the focus to its code. Whatever else is open
         // comes first.
         KeyBinding::new("escape", canvas::ClosePicker, None),
         KeyBinding::new("escape", canvas::CancelDrag, on_canvas),
         // Everywhere, for the selected diagram.
-        KeyBinding::new("f2", diagram_list::Rename, None),
+        KeyBinding::new("f2", Rename, None),
         KeyBinding::new("escape", diagram_list::CancelRename, Some(diagram_list::FIELD)),
         // The key above Enter is called Delete on a Mac.
         KeyBinding::new(
@@ -127,9 +145,6 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         // Not with `keys!`, because Cmd+Space belongs to macOS.
         KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
     ]);
-    if !cfg!(target_os = "macos") {
-        cx.bind_keys([KeyBinding::new("ctrl-y", canvas::Redo, on_canvas)]);
-    }
 }
 
 /// The settings in use, and the folder they are kept in.
@@ -179,6 +194,7 @@ pub struct Shell {
     folder: PathBuf,
     /// Follows the open files on disk. `None` unless `watch_files` is called, which tests do without.
     watch: Option<Watch>,
+    menu_bar: Entity<MenuBar>,
     notifications: Entity<Notifications>,
     /// Whether the Export menu is open.
     export_open: bool,
@@ -253,11 +269,69 @@ impl Shell {
             focus,
             folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
             watch: None,
+            menu_bar: cx.new(MenuBar::new),
             notifications,
             export_open: false,
             copy: export_menu::system_clipboard(),
             resizing: None,
             _system: system,
+        }
+    }
+
+    /// Lets `whole` carry out every command that is possible now. The menu bar offers exactly those.
+    fn commands(&self, whole: Div, cx: &mut Context<Self>) -> Div {
+        let whole = whole
+            .on_action(command(cx, |shell, _: &tabs::New, window, cx| shell.new_file(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::Open, window, cx| shell.open(window, cx)))
+            .on_action(command(cx, |shell, OpenRecent(path), window, cx| shell.open_recent(path, window, cx)))
+            .on_action(cx.listener(|_, _: &ClearRecent, _, cx| Config::change(cx, |settings| settings.recent.clear())))
+            .on_action(cx.listener(|_, ChooseMode(mode), window, cx| theme_menu::choose_mode(*mode, window, cx)))
+            .on_action(|_: &ReportProblem, _, cx| cx.open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new")))
+            .on_action(cx.listener(|_, _: &About, window, cx| menu_bar::about(window, cx)));
+        let Some(tab) = self.front() else { return whole };
+        let diagram = tab.file.read(cx).selected_diagram();
+        let (selected, manual) = (diagram.is_some(), diagram.is_some_and(|diagram| diagram.manual.is_some()));
+        let can_export = self.can_export(cx);
+        whole
+            .on_action(cx.listener(|shell, _: &tabs::Save, window, cx| shell.save_front(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::SaveAs, window, cx| shell.save_front_as(window, cx)))
+            .on_action(command(cx, |shell, _: &tabs::CloseTab, window, cx| shell.close_front(window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| shell.step(1, window, cx)))
+            .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)))
+            // Their shortcuts only work on the canvas, but the menu bar offers them everywhere.
+            .on_action(on_canvas(cx, |canvas, _: &ZoomIn, window, cx| canvas.zoom_in(window, cx)))
+            .on_action(on_canvas(cx, |canvas, _: &ZoomOut, window, cx| canvas.zoom_out(window, cx)))
+            .on_action(on_canvas(cx, |canvas, _: &ActualSize, window, cx| canvas.actual_size(window, cx)))
+            .on_action(on_canvas(cx, |canvas, _: &ShowAll, window, cx| canvas.show_all(window, cx)))
+            .on_action(command(cx, |shell, _: &AddDiagram, window, cx| shell.on_list(DiagramList::add, window, cx)))
+            .when(selected, |whole| {
+                let rename = |shell: &mut Self, _: &Rename, window: &mut Window, cx: &mut Context<Self>| {
+                    shell.on_list(DiagramList::rename_selected, window, cx);
+                };
+                let delete = |shell: &mut Self, _: &DeleteDiagram, window: &mut Window, cx: &mut Context<Self>| {
+                    shell.on_list(DiagramList::delete_selected, window, cx);
+                };
+                whole.on_action(command(cx, rename)).on_action(cx.listener(delete))
+            })
+            .when(manual, |whole| {
+                whole.on_action(on_canvas(cx, |canvas, _: &ResetLayout, window, cx| canvas.reset_selected(window, cx)))
+            })
+            .when(can_export, |whole| {
+                whole.on_action(
+                    cx.listener(|shell, Export(what, way), window, cx| shell.export(*what, *way, window, cx)),
+                )
+            })
+    }
+
+    /// Does something with the diagram list of the file in front.
+    fn on_list(
+        &self,
+        act: fn(&mut DiagramList, &mut Window, &mut Context<DiagramList>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.front() {
+            tab.list.clone().update(cx, |list, cx| act(list, window, cx));
         }
     }
 
@@ -355,30 +429,19 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
             .text_color(theme.foreground)
-            .on_action(cx.listener(|shell, _: &tabs::New, window, cx| shell.new_file(window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::Open, window, cx| shell.open(window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::Save, window, cx| shell.save_front(window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::SaveAs, window, cx| shell.save_front_as(window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::CloseTab, window, cx| shell.close_front(window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::NextTab, window, cx| shell.step(1, window, cx)))
-            .on_action(cx.listener(|shell, _: &tabs::PreviousTab, window, cx| shell.step(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &export_menu::ShowExportMenu, _, cx| shell.show_export_menu(cx)))
             .on_action(cx.listener(|shell, _: &canvas::ClosePicker, window, cx| {
                 let canvas = shell.front().map(|tab| tab.canvas.clone());
                 if !canvas.is_some_and(|canvas| canvas.update(cx, |canvas, cx| canvas.cancel_picker(window, cx))) {
                     cx.propagate();
                 }
-            }))
-            .on_action(cx.listener(|shell, _: &diagram_list::Rename, window, cx| {
-                if let Some(tab) = shell.front() {
-                    tab.list.clone().update(cx, |list, cx| list.rename_selected(window, cx));
-                }
             }));
+        let whole = self.commands(whole, cx);
         let export = self.export_menu(window, cx).into_any_element();
         // The files go up to the menus.
         let top = div()
             .absolute()
-            .top(px(EDGE))
+            .top(px(STRIP + EDGE))
             .left(px(EDGE))
             .right(px(EDGE))
             .flex()
@@ -391,11 +454,14 @@ impl Render for Shell {
             return whole
                 .track_focus(&self.focus)
                 .child(nothing_open)
+                .child(self.menu_bar.clone())
                 .child(top)
                 .child(self.notifications.clone());
         };
         whole
             .child(tab.canvas.clone())
+            // Before all panels, so that the Tab key reaches it first.
+            .child(self.menu_bar.clone())
             .child(top)
             .child(tab.list.clone())
             // The last one with buttons, because the Tab key goes no further than the code, where it indents.
@@ -403,6 +469,30 @@ impl Render for Shell {
             .child(self.code_edge(cx))
             .child(self.notifications.clone())
     }
+}
+
+/// Carries out a command that moves the focus. It waits for the menu that it may come from, because the
+/// kit gives the focus back to what had it before the menu only after the command has started.
+fn command<A: Action + Clone>(
+    cx: &mut Context<Shell>,
+    act: impl Fn(&mut Shell, &A, &mut Window, &mut Context<Shell>) + Clone + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |_, action: &A, window, cx| {
+        let (act, action) = (act.clone(), action.clone());
+        cx.defer_in(window, move |shell, window, cx| act(shell, &action, window, cx));
+    })
+}
+
+/// Carries out a command on the canvas of the file in front, wherever the focus is.
+fn on_canvas<A: Action>(
+    cx: &mut Context<Shell>,
+    act: impl Fn(&mut Canvas, &A, &mut Window, &mut Context<Canvas>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, action: &A, window, cx| {
+        if let Some(tab) = shell.front() {
+            tab.canvas.clone().update(cx, |canvas, cx| act(canvas, action, window, cx));
+        }
+    })
 }
 
 /// The width of the code panel, whatever the settings file says.

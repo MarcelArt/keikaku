@@ -319,7 +319,7 @@ fn choose_theme(theme: &Rc<Theme>, window: &Window, cx: &mut App) {
 }
 
 /// Applies `mode` and remembers it.
-fn choose_mode(mode: Mode, window: &Window, cx: &mut App) {
+pub fn choose_mode(mode: Mode, window: &Window, cx: &mut App) {
     let theme = cx.global::<Look>().theme.clone();
     Look::set(theme, mode, window.appearance(), cx);
     Config::change(cx, |settings| settings.mode = mode);

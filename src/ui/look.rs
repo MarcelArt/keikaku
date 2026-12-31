@@ -64,7 +64,8 @@ fn kit_config(palette: &Palette, dark: bool) -> Rc<ThemeConfig> {
         "primary.foreground": palette.on(*accent),
         "secondary.background": soft,
         "secondary.hover.background": pressed,
-        "secondary.active.background": pressed,
+        // Only the title of an open menu in the menu bar has this one.
+        "secondary.active.background": soft,
         "secondary.foreground": text,
         "button.background": soft,
         "button.hover.background": pressed,

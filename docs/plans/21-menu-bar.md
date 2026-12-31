@@ -1,8 +1,22 @@
 # 21 · Menu bar
 
-**Status:** Open
+**Status:** Done (2026-12-31)
 
 [Back to the index](00-README.md) · Needs: [18](18-export.md), [20](20-window-additions-design.md) · Used by: [22](22-code-panel-side.md), [23](23-preferences.md), [24](24-cheat-sheet.md)
+
+## Result
+
+The menus hold every command of the table below, and the folder button is gone. On Linux, the strip, the menus and "About Keikaku" were compared with the mock-up in both variants, in a virtual desktop. Neither the mouse nor the keyboard reaches the app there, so choosing rows is covered by UI tests. Trying Alt, Alt+Tab and AltGr by hand, on the owner's desktop, is still to do.
+
+**The real menu bar on macOS was not seen.** The test of `menus(true)` covers what is in its menus, and nothing else about it.
+
+- "Add diagram" uses `command` too. Its editor gets the focus at once, and the menu would take it away again.
+- "Export" itself can always be opened, because the kit greys out rows with an action but not the submenu around them. Without anything to draw, all six rows in it are greyed out.
+- Handlers belong to a type of action, so the rows of Export are possible or not all at once. If the selected diagram is of an unsupported kind and another one can be drawn, "Diagram as SVG" is offered and does nothing. The Export menu at the top right tells the two apart.
+- In the code, the kit always offers Redo too.
+- A menu shows a shortcut only where that works: those of the canvas are missing while the code has the focus, and Cut, Paste and Select all have none on the canvas.
+- `Ctrl+Y` is bound before `Ctrl+Shift+Z`, because the kit shows the shortcut that was bound last.
+- The title of an open menu needed `secondary.active.background` in `kit_config`. Under the mouse, the kit fills a title with only half of `soft` in dark variants, which no colour of the theme can change on its own.
 
 ## Goal
 

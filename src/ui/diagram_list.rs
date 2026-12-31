@@ -93,7 +93,7 @@ impl DiagramList {
     }
 
     /// Adds a diagram and shows it. Its editor has the focus.
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let free = free_area(window, cx);
         self.file.update(cx, |file, cx| {
             let added = file.add(window, cx);
@@ -120,6 +120,14 @@ impl DiagramList {
         // During a drag and while the menu is open, something else is going on.
         if let Some(diagram) = selected.filter(|_| self.canvas.read(cx).at_rest()) {
             self.rename(diagram, window, cx);
+        }
+    }
+
+    /// Deletes the selected diagram, if the user really wants that.
+    pub fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.file.read(cx).selected;
+        if let Some(diagram) = selected.filter(|_| self.canvas.read(cx).at_rest()) {
+            self.ask_then_delete(diagram, window, cx);
         }
     }
 

@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::base::Popover;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, App, Context, Role, TestSupportExt as _, Toggled, Window, div, px, relative};
+use gpui_kit::{Action, Anchor, App, Context, Role, TestSupportExt as _, Toggled, Window, div, px, relative};
 use resvg::{tiny_skia::Pixmap, usvg};
 
 use super::{
@@ -26,12 +26,17 @@ use crate::{
 
 gpui_kit::actions!(export, [ShowExportMenu]);
 
+/// Exports a picture.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = export, no_json)]
+pub struct Export(pub What, pub Way);
+
 /// Puts a picture on the clipboard. The error is a message for people.
 pub type CopyPicture = Arc<dyn Fn(&Pixmap) -> Result<(), String> + Send + Sync>;
 
 /// What is in the picture.
-#[derive(Clone, Copy, PartialEq)]
-enum What {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What {
     /// The selected diagram.
     Diagram,
     /// All diagrams of the file, where they are on the canvas.
@@ -39,14 +44,14 @@ enum What {
 }
 
 /// What becomes of the picture.
-#[derive(Clone, Copy)]
-enum Way {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Way {
     Save(Format),
     Copy,
 }
 
-#[derive(Clone, Copy)]
-enum Format {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Format {
     Svg,
     Png,
 }
@@ -120,7 +125,7 @@ impl Shell {
             }
         };
         let menu = Popover::new("export-menu").anchor(Anchor::TopRight).offset(px(8.)).trigger(trigger);
-        // While it is closed, there is no need to look at the diagrams in every frame.
+        // While it is closed, nobody sees them.
         let parts = if self.export_open { self.parts(cx) } else { Vec::new() };
         menu.open(self.export_open).on_open_change(changed).content(move |_, window, cx| {
             let muted = cx.theme().muted_foreground;
@@ -161,6 +166,11 @@ impl Shell {
         })
     }
 
+    /// Whether there is anything to export.
+    pub fn can_export(&self, cx: &App) -> bool {
+        self.parts(cx).iter().any(|part| !part.disabled)
+    }
+
     fn parts(&self, cx: &App) -> Vec<Part> {
         let file = self.front().map(|tab| tab.file.read(cx));
         let selected = file.and_then(|file| file.selected_diagram());
@@ -190,7 +200,7 @@ impl Shell {
 
 /// The way of a picture out of the app.
 impl Shell {
-    fn export(&mut self, what: What, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn export(&mut self, what: What, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.front() else { return };
         let file = tab.file.read(cx);
         let chosen = file.diagrams.iter().filter(|diagram| what == What::Canvas || file.selected == Some(diagram.id));

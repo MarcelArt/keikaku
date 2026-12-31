@@ -508,6 +508,16 @@ impl OpenFile {
         self.history.add(Change { diagram: id, before, after });
     }
 
+    /// Whether there is a change of an arrangement to take back.
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether there is one to make again.
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     /// Takes the last change of an arrangement back.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(change) = self.history.undo() {

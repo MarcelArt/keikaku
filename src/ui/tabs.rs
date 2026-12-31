@@ -8,21 +8,19 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::base::{Popover, PopoverState};
-use gpui_kit::component::{ActiveTheme as _, kbd::Kbd, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, App, AsyncWindowContext, Context, Div, DragMoveEvent, Empty, Entity, EntityId, Focusable as _, FontWeight,
-    Keystroke, MouseButton, PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window, div, px, relative,
+    App, AsyncWindowContext, Context, DragMoveEvent, Empty, Entity, EntityId, Focusable as _, FontWeight, MouseButton,
+    PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
 };
 
 use super::{
     BOTTOM, Config, Shell, TOP,
-    buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, menu_heading, menu_line, menu_row, plain_button},
+    buttons::{FILLED_RADIUS, filled, hover_icon, icon_button, plain_button},
     canvas::Canvas,
     diagram_list::DiagramList,
-    empty_state, floating,
+    empty_state,
     open_file::{self, OpenFile},
     question::{self, Answer},
     row_panel,
@@ -185,7 +183,7 @@ impl Shell {
     }
 
     /// Opens a recent file. If it is gone, it is no longer a recent one either.
-    fn open_recent(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_recent(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.open_path(path, window, cx);
         if path.try_exists().is_ok_and(|exists| !exists) {
             Config::change(cx, |settings| settings.recent.retain(|recent| recent != path));
@@ -634,8 +632,7 @@ impl Shell {
         let new = icon_button("new", "plus", "New file", window, cx)
             .tooltip(|window, cx| Tooltip::new("New file").action(&New, None).build(window, cx))
             .on_click(cx.listener(|shell, _, window, cx| shell.new_file(window, cx)));
-        let buttons = [new.into_any_element(), self.file_menu(window, cx).into_any_element()];
-        row_panel("tabs", tabs, &self.tabs_scroll, buttons, cx).id("files").test_support()
+        row_panel("tabs", tabs, &self.tabs_scroll, [new.into_any_element()], cx).id("files").test_support()
     }
 
     fn tab(&self, position: usize, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -719,38 +716,6 @@ impl Shell {
         shared.then(|| file.path.as_ref()?.parent().map(disk::name)).flatten()
     }
 
-    /// The folder button and its menu.
-    fn file_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        type Command = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-        let trigger = icon_button("file", "folder-open", "Open and save", window, cx)
-            .tooltip(|window, cx| Tooltip::new("Open and save").build(window, cx));
-        let (shell, nothing_open) = (cx.weak_entity(), self.front.is_none());
-        Popover::new("file-menu").anchor(Anchor::TopLeft).offset(px(8.)).trigger(trigger).content(
-            move |_, window, cx| {
-                let (muted, mono) = (cx.theme().muted_foreground, cx.theme().mono_font_family.clone());
-                let rows: [(_, _, _, Command); 3] = [
-                    ("Open", keys!("o"), false, Shell::open),
-                    ("Save", keys!("s"), nothing_open, Shell::save_front),
-                    ("Save as", keys!("shift-s"), nothing_open, Shell::save_front_as),
-                ];
-                let rows = rows.map(|(name, keys, disabled, command)| {
-                    let shell = shell.clone();
-                    let keys = div().ml_auto().font_family(mono.clone()).text_size(px(12.5)).child(keys_shown(keys));
-                    menu_row(name, name, false, window, cx)
-                        .disabled(disabled)
-                        .styles(|styles| styles.disabled(|style| style.text_color(muted)))
-                        .child(keys.font_weight(FontWeight::NORMAL).text_color(muted))
-                        .on_click(cx.listener(move |menu, _, window, cx| {
-                            menu.dismiss(window, cx);
-                            shell.update(cx, |shell, cx| command(shell, window, cx)).ok();
-                        }))
-                });
-                let menu = floating(div(), cx).relative().w(px(262.)).p(px(5.)).flex().flex_col().children(rows);
-                menu.children(recent_files(&shell, window, cx)).id("file-rows").test_support()
-            },
-        )
-    }
-
     /// What the window shows in the middle when no file is open.
     pub fn nothing_open(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let new = filled(plain_button("new-file", FILLED_RADIUS, window, cx), "New file", true, cx)
@@ -764,45 +729,6 @@ impl Shell {
             .id("nothing-open")
             .test_support()
     }
-}
-
-/// The part of the folder menu below its commands. `None` if there are no recent files.
-fn recent_files(shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut Context<PopoverState>) -> Option<Div> {
-    let recent = cx.global::<Config>().settings.recent.clone();
-    if recent.is_empty() {
-        return None;
-    }
-    let (muted, mono) = (cx.theme().muted_foreground, cx.theme().mono_font_family.clone());
-    let mut rows = div().flex().flex_col().child(menu_heading("Recent files", cx));
-    for (number, path) in recent.into_iter().enumerate() {
-        let (shell, name, folder) = (shell.clone(), disk::name(&path), folder_of(&path));
-        let name = without_ending(&name).to_string();
-        let label = format!("{name}, {folder}");
-        let whole = SharedString::from(path.display().to_string());
-        // It gets the space that the name leaves, and its end says more than its start.
-        let folder = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(folder);
-        let folder = folder
-            .text_right()
-            .line_height(relative(1.4))
-            .font_family(mono.clone())
-            .text_size(px(12.5))
-            .text_color(muted);
-        let row = menu_row(("recent", number), name, false, window, cx)
-            .accessibility_label(label)
-            .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
-            .child(folder.font_weight(FontWeight::NORMAL))
-            .on_click(cx.listener(move |menu, _, window, cx| {
-                menu.dismiss(window, cx);
-                shell.update(cx, |shell, cx| shell.open_recent(&path, window, cx)).ok();
-            }));
-        rows = rows.child(row);
-    }
-    let clear = menu_row("Clear list", "Clear list", false, window, cx);
-    let clear = clear.on_click(cx.listener(|menu, _, window, cx| {
-        menu.dismiss(window, cx);
-        Config::change(cx, |settings| settings.recent.clear());
-    }));
-    Some(rows.child(menu_line(cx)).child(clear))
 }
 
 /// The file's name as its tab shows it.
@@ -820,6 +746,12 @@ pub fn folder_of(path: &Path) -> String {
     let in_home = dirs::home_dir().and_then(|home| Some(folder.strip_prefix(home).ok()?.to_path_buf()));
     let shown = in_home.map(|rest| if rest.as_os_str().is_empty() { "~".into() } else { Path::new("~").join(rest) });
     shown.as_deref().unwrap_or(folder).display().to_string()
+}
+
+/// The file at `path` as the menus show it, such as `~/Projects/plan.kei`, so that two files of the same
+/// name can be told apart.
+pub fn shown_path(path: &Path) -> String {
+    Path::new(&folder_of(path)).join(disk::name(path)).display().to_string()
 }
 
 /// `names` in a sentence, such as `a.kei, b.kei and c.kei`.
@@ -842,12 +774,6 @@ fn remember_recent(path: &Path, cx: &mut App) {
     }
 }
 
-/// `keys` as a menu shows them, such as `Ctrl Shift S`.
-fn keys_shown(keys: &'static str) -> String {
-    let keys = Keystroke::parse(keys).expect("`keys!` makes shortcuts that can be read");
-    Kbd::format(&keys).replace('+', " ")
-}
-
 /// Asks whether a file may take the place of the one at `path`.
 async fn may_replace(path: &Path, cx: &mut AsyncWindowContext) -> bool {
     let heading = format!("Replace {}?", disk::name(path));
@@ -860,7 +786,7 @@ async fn may_replace(path: &Path, cx: &mut AsyncWindowContext) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{folder_of, listed};
+    use super::{folder_of, listed, shown_path};
 
     #[test]
     fn shortens_the_home_folder() {
@@ -871,6 +797,18 @@ mod tests {
             Path::new("~").join("Projects").to_str().unwrap()
         );
         assert_eq!(folder_of(Path::new("/srv/shared/plan.kei")), "/srv/shared");
+    }
+
+    #[test]
+    fn shows_files_with_their_folder() {
+        let home = dirs::home_dir().unwrap();
+        for (path, shown) in [
+            (home.join("plan.kei"), Path::new("~").join("plan.kei")),
+            (home.join("Projects").join("plan.kei"), Path::new("~").join("Projects").join("plan.kei")),
+            (Path::new("/srv").join("plan.kei"), Path::new("/srv").join("plan.kei")),
+        ] {
+            assert_eq!(shown_path(&path), shown.to_str().unwrap());
+        }
     }
 
     #[test]

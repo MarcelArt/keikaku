@@ -11,13 +11,13 @@ use std::{
 
 use gpui_kit::component::{
     ActiveTheme as _,
-    input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope},
+    input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Redo, Rope},
 };
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _, Global, HighlightStyle,
-    Hsla, InputEvent as _, Modifiers, MouseButton, PinchEvent, Pixels, Point, Role, ScaledPixels, ScrollDelta,
-    ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, WindowAppearance, WindowBounds,
+    Hsla, InputEvent as _, KeyBinding, Modifiers, MouseButton, PinchEvent, Pixels, Point, Role, ScaledPixels,
+    ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, WindowAppearance, WindowBounds,
     WindowOptions, point, px, size,
 };
 use resvg::{
@@ -27,7 +27,7 @@ use resvg::{
 use tempfile::TempDir;
 
 use super::{
-    Config, Shell,
+    Config, STRIP, Shell,
     camera::{Camera, Flight},
     code_editor::{self, Highlighter},
     free_area,
@@ -44,6 +44,9 @@ use crate::{
 
 const EXAMPLE: &str = include_str!("../../assets/samples/example.kei");
 const GAME_PLANNER: &str = include_str!("../../assets/samples/game-planner.eraserdiagram");
+
+/// How many titles of the menu bar the Tab key reaches before all panels.
+const TITLES: usize = if cfg!(target_os = "macos") { 0 } else { 5 };
 
 /// Keeps the config folder of a test for as long as its app runs.
 struct TestFolder(TempDir);
@@ -123,7 +126,7 @@ async fn shows_editor_and_canvas(cx: &mut TestAppContext) {
         assert!(canvas.visible() && code.visible());
         assert_eq!(canvas.bounds().size, window.viewport_size());
         assert_eq!(code.bounds().left(), px(12.));
-        assert_eq!(code.bounds().size, size(px(412.), px(800. - 62. - 12.)));
+        assert_eq!(code.bounds().size, size(px(412.), px(800. - STRIP - 62. - 12.)));
     })
     .unwrap();
 }
@@ -491,7 +494,7 @@ async fn custom_themes_match_the_spec(cx: &mut TestAppContext) {
     step(window, cx, |window, _| {
         let row = |id: ElementId| window.find(id).bounds();
         let (last, broken, night) = (row("theme-Vitesse".into()), row(broken()), row("theme-Night".into()));
-        // The heading, as in the folder menu. The menu opens at the current theme.
+        // The heading. The menu opens at the current theme.
         assert_eq!((broken.top() - last.bottom(), broken.size, night.top()), (px(29.), last.size, broken.bottom()));
         let list = window.find("theme-list").bounds();
         assert!(night.bottom() <= list.bottom() && last.top() >= list.top());
@@ -548,7 +551,7 @@ async fn menu_matches_the_spec(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.click("mode", cx);
         let (panel, button) = (window.find("menus").bounds(), window.find("mode").bounds());
-        assert_eq!((panel.top(), panel.right(), panel.size.height), (px(12.), px(1200. - 12.), px(40.)));
+        assert_eq!((panel.top(), panel.right(), panel.size.height), (px(STRIP + 12.), px(1200. - 12.), px(40.)));
         assert_eq!((button.top() - panel.top(), button.size.height), (px(5.), px(30.)));
         let (menu, first, second) =
             (window.find("modes").bounds(), window.find("System").bounds(), window.find("Light").bounds());
@@ -562,8 +565,8 @@ async fn menu_matches_the_spec(cx: &mut TestAppContext) {
 async fn menu_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
     cx.update_window(window, |_, window, cx| {
-        // After the file's tab, its close button, the two buttons for files, and the themes.
-        (0..6).for_each(|_| window.press("tab", cx));
+        // After the menu bar, the file's tab, its close button, the one for a new file, and the themes.
+        (0..TITLES + 5).for_each(|_| window.press("tab", cx));
         assert_eq!(window.find("mode").focused(), Some(true));
         window.press("enter", cx);
         window.press("tab", cx);
@@ -587,7 +590,12 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
         let [tab, close] = ["tab", "close"].map(|part| ElementId::from((part, files(&shell, cx)[0].entity_id())));
-        let files = [tab, close, "new".into(), "file".into(), "theme".into(), "mode".into(), "export".into()];
+        (0..TITLES).for_each(|title| {
+            window.press("tab", cx);
+            let focused = window.within("app-menu-bar").within(title).find("menu").focused();
+            assert_eq!(focused, Some(true), "title {title}");
+        });
+        let files = [tab, close, "new".into(), "theme".into(), "mode".into(), "export".into()];
         let dock = [("diagram", 0u64).into(), "add-diagram".into(), "zoom-out".into(), "actual-size".into()];
         for button in files.into_iter().chain(dock).chain(["zoom-in".into(), "problem".into()]) {
             window.press("tab", cx);
@@ -1879,11 +1887,11 @@ async fn nothing_happens_behind_a_question(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
     cx.update(super::question::init);
     edit("plans {}\n", &shell, window, cx);
-    cx.update_window(window, |_, window, cx| window.click("file", cx)).unwrap();
+    cx.update_window(window, |_, window, cx| window.click("mode", cx)).unwrap();
     assert!(!close_window(window, cx));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("file-rows").is_some() && window.try_find("question").is_some());
+        assert!(window.try_find("modes").is_some() && window.try_find("question").is_some());
     })
     .unwrap();
     for keys in [keys!("n"), keys!("o"), keys!("s"), keys!("w"), "ctrl-tab", keys!("shift-e")] {
@@ -1929,15 +1937,15 @@ async fn tabs_match_the_spec(cx: &mut TestAppContext) {
         assert_eq!([0, 1, 2].map(|ix| tab(ix).selected()), [Some(true), Some(false), Some(false)]);
 
         let (panel, bounds) = (window.find("files").bounds(), tab_bounds(&shell, window, cx));
-        assert_eq!((panel.origin, panel.size.height), (point(px(12.), px(12.)), px(40.)));
+        assert_eq!((panel.origin, panel.size.height), (point(px(12.), px(STRIP + 12.)), px(40.)));
         // The panel's border is 1 px wide.
         assert_eq!(bounds[0].origin - panel.origin, point(px(5.), px(5.)));
         assert!(bounds.iter().all(|tab| tab.size.height == px(30.)));
-        let [new, menu] = ["new", "file"].map(|id| window.find(id).bounds());
-        for (left, right) in [(bounds[0], bounds[1]), (bounds[1], bounds[2]), (bounds[2], new), (new, menu)] {
+        let new = window.find("new").bounds();
+        for (left, right) in [(bounds[0], bounds[1]), (bounds[1], bounds[2]), (bounds[2], new)] {
             assert_eq!(right.left() - left.right(), px(2.));
         }
-        assert_eq!(panel.right() - menu.right(), px(5.));
+        assert_eq!(panel.right() - new.right(), px(5.));
         let close = window.find(("close", ids[0])).bounds();
         assert_eq!((close.size, bounds[0].right() - close.right()), (size(px(22.), px(22.)), px(5.)));
 
@@ -2035,7 +2043,7 @@ async fn many_tabs_scroll(cx: &mut TestAppContext) {
             let (tab, bar) = (window.find(("tab", front)).bounds(), window.find("tabs").bounds());
             assert!(tab.left() >= bar.left() && tab.right() <= bar.right(), "{tab:?} is not in {bar:?}");
             assert_eq!(window.find("files").bounds().right(), window.find("menus").bounds().left() - px(12.));
-            assert!(window.find("file").visible());
+            assert!(window.find("new").visible());
         })
         .unwrap();
     };
@@ -2064,11 +2072,6 @@ async fn without_files_the_canvas_offers_some(cx: &mut TestAppContext) {
         press(keys, window, cx);
         assert!(!cx.did_prompt_for_new_path());
     }
-    click("file", cx);
-    click("Save", cx);
-    assert!(!cx.did_prompt_for_new_path());
-    press("escape", window, cx);
-
     click("open-file", cx);
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| None);
@@ -2079,29 +2082,6 @@ async fn without_files_the_canvas_offers_some(cx: &mut TestAppContext) {
     // The shortcuts go on working without the file that had the focus.
     press(keys!("n"), window, cx);
     assert_eq!(tabs(&shell, cx), ["[Untitled]"]);
-}
-
-#[gpui_kit::test]
-async fn the_folder_menu_opens_and_saves(cx: &mut TestAppContext) {
-    let (window, _) = open(cx).await;
-    let choose = |row: &'static str, cx: &mut TestAppContext| {
-        cx.update_window(window, |_, window, cx| {
-            window.click("file", cx);
-            let (button, menu) = (window.find("file").bounds(), window.find("file-rows").bounds());
-            assert_eq!((menu.top() - button.bottom(), menu.left()), (px(8.), button.left()));
-            assert_eq!((menu.size.width, window.find(row).bounds().size.height), (px(262.), px(29.)));
-            window.click(row, cx);
-            assert!(window.try_find("file-rows").is_none(), "choosing closes the menu");
-        })
-        .unwrap();
-        cx.run_until_parked();
-    };
-    choose("Open", cx);
-    cx.simulate_path_prompt_response(|_| None);
-    for row in ["Save", "Save as"] {
-        choose(row, cx);
-        save_at(None, cx);
-    }
 }
 
 #[gpui_kit::test]
@@ -3285,66 +3265,6 @@ async fn watches_the_open_files(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-async fn the_folder_menu_offers_recent_files(cx: &mut TestAppContext) {
-    let folder = tempfile::tempdir().unwrap();
-    let [plan, gone] = write_files(["plan.kei", "gone.kei"], &folder);
-    let (window, shell) = open_window(Settings::default(), cx).await;
-    let menu = |cx: &mut TestAppContext| {
-        cx.update_window(window, |_, window, cx| {
-            if window.try_find("file-rows").is_none() {
-                window.click("file", cx);
-            }
-            let rows = window.within("file-rows").find_all_by_role(Role::Button);
-            rows.iter().map(|row| row.label().unwrap().to_string()).collect::<Vec<_>>()
-        })
-        .unwrap()
-    };
-    let click = |row: ElementId, cx: &mut TestAppContext| {
-        menu(cx);
-        cx.update_window(window, |_, window, cx| {
-            window.click(row, cx);
-            assert!(window.try_find("file-rows").is_none(), "choosing closes the menu");
-        })
-        .unwrap();
-        cx.run_until_parked();
-    };
-    let commands = ["Open", "Save", "Save as"];
-    assert_eq!(menu(cx), commands, "without recent files, there is nothing to clear");
-    press("escape", window, cx);
-
-    for path in [&plan, &gone] {
-        open_path(path, &shell, window, cx);
-        press(keys!("w"), window, cx);
-    }
-    let shown = |name: &str| format!("{name}, {}", super::tabs::folder_of(&plan));
-    assert_eq!(
-        menu(cx),
-        [&commands.map(String::from)[..], &[shown("gone"), shown("plan"), "Clear list".into()]].concat()
-    );
-    cx.update_window(window, |_, window, _| {
-        let row = |id: ElementId| window.find(id).bounds();
-        let (above, first) = (row("Save as".into()), row(("recent", 0_usize).into()));
-        let (second, clear) = (row(("recent", 1_usize).into()), row("Clear list".into()));
-        assert_eq!(first.size, above.size);
-        // The heading, and the line before the last row.
-        assert_eq!((first.top() - above.bottom(), second.top()), (px(29.), first.bottom()));
-        assert_eq!(clear.top() - second.bottom(), px(11.));
-    })
-    .unwrap();
-
-    click(("recent", 1_usize).into(), cx);
-    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
-    cx.update(|cx| assert_eq!(saved(cx).recent, [plan.clone(), gone.clone()]));
-    fs::remove_file(&gone).unwrap();
-    click(("recent", 1_usize).into(), cx);
-    assert_eq!(notifications(window, cx), ["Could not open gone.kei. There is no such file."]);
-    cx.update(|cx| assert_eq!(saved(cx).recent, [plan]));
-    click("Clear list".into(), cx);
-    cx.update(|cx| assert!(saved(cx).recent.is_empty()));
-    assert_eq!(menu(cx), commands);
-}
-
 /// Writes `target/large.kei`, for looking at how fast the canvas is: 3 diagrams with 100 entities
 /// each, which all fit on screen at once.
 #[gpui_kit::test]
@@ -4140,9 +4060,9 @@ async fn the_zoom_buttons_act_like_the_shortcuts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     let (window, shell) = open(cx).await;
-    // After the file's tab, its close button, the two buttons for files, the three menus and the
-    // first diagram.
-    (0..9).for_each(|_| press("tab", window, cx));
+    // After the menu bar, the file's tab, its close button, the one for a new file, the three menus and
+    // the first diagram.
+    (0..TITLES + 8).for_each(|_| press("tab", window, cx));
     let delete = if cfg!(target_os = "macos") { "backspace" } else { "delete" };
     // Both keys mean the diagram that has the focus, not the selected one.
     press(delete, window, cx);
@@ -4159,7 +4079,7 @@ async fn the_list_works_without_a_mouse(cx: &mut TestAppContext) {
     // A button for the zoom keeps the focus, to be pressed again.
     let zoom = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera.zoom);
     let before = zoom(cx);
-    (0..13).for_each(|_| press("tab", window, cx));
+    (0..TITLES + 12).for_each(|_| press("tab", window, cx));
     assert!(focused("zoom-in", window, cx));
     press("enter", window, cx);
     press("enter", window, cx);
@@ -4521,7 +4441,7 @@ async fn the_export_menu_matches_the_spec(cx: &mut TestAppContext) {
     step(window, cx, |window, _| {
         let bounds = |id: &'static str| window.find(id).bounds();
         let (panel, mode, button, menu) = (bounds("menus"), bounds("mode"), bounds("export"), bounds("export-rows"));
-        assert_eq!((panel.top(), panel.right(), panel.size.height), (px(12.), px(1200. - 12.), px(40.)));
+        assert_eq!((panel.top(), panel.right(), panel.size.height), (px(STRIP + 12.), px(1200. - 12.), px(40.)));
         assert_eq!((button.top() - panel.top(), button.size.height), (px(5.), px(30.)));
         assert_eq!((button.left() - mode.right(), panel.right() - button.right()), (px(2.), px(5.)));
         assert_eq!((menu.top() - button.bottom(), menu.right(), menu.size.width), (px(8.), button.right(), px(234.)));
@@ -4531,5 +4451,383 @@ async fn the_export_menu_matches_the_spec(cx: &mut TestAppContext) {
         assert_eq!(first.top() - menu.top(), px(1. + 5. + 29.));
         assert_eq!(bounds("canvas-svg").top() - bounds("diagram-copy").bottom(), px(29.));
         assert_eq!(bounds("transparent-background").top() - bounds("canvas-copy").bottom(), px(11.));
+    });
+}
+
+/// The rows of an open menu of the menu bar, or of the submenu in it. One that is not possible stands in
+/// brackets.
+#[cfg(not(target_os = "macos"))]
+fn rows_in(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    step(window, cx, |window, _| {
+        let rows = window.within(id).find_all_by_role(Role::MenuItem);
+        let shown = |label: &str, disabled| if disabled { format!("({label})") } else { label.into() };
+        rows.iter().map(|row| shown(row.label().unwrap_or_default(), row.disabled() == Some(true))).collect()
+    })
+}
+
+/// Opens a menu of the menu bar by its position, and gives its rows.
+#[cfg(not(target_os = "macos"))]
+fn menu_rows(menu: usize, window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    step(window, cx, |window, cx| window.within("app-menu-bar").within(menu).click("menu", cx));
+    rows_in("popup-menu", window, cx)
+}
+
+/// Chooses a row of a menu by its position, and waits for what follows. Lines count too.
+#[cfg(not(target_os = "macos"))]
+fn use_row(menu: usize, row: usize, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    menu_rows(menu, window, cx);
+    step(window, cx, |window, cx| window.within("popup-menu").click(row, cx));
+    cx.run_until_parked();
+}
+
+/// Like `menu_rows`, but for the submenu that a row opens.
+#[cfg(not(target_os = "macos"))]
+fn submenu_rows(menu: usize, row: usize, window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    use_row(menu, row, window, cx);
+    rows_in("submenu", window, cx)
+}
+
+/// Like `use_row`, but for a row in the submenu that `row` opens.
+#[cfg(not(target_os = "macos"))]
+fn use_submenu(menu: usize, row: usize, inside: usize, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    submenu_rows(menu, row, window, cx);
+    step(window, cx, |window, cx| window.within("submenu").click(inside, cx));
+    cx.run_until_parked();
+    assert!(!shows("popup-menu", window, cx), "choosing closes the menu");
+}
+
+/// The rows of all menus from File to Help, without those of submenus. Leaves the menus closed.
+#[cfg(not(target_os = "macos"))]
+fn all_rows(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    let rows = |menu| {
+        let rows = menu_rows(menu, window, cx);
+        press("escape", window, cx);
+        rows
+    };
+    (0..TITLES).flat_map(rows).collect()
+}
+
+/// Whether the code of a diagram has the focus.
+#[cfg(not(target_os = "macos"))]
+fn types_into(diagram: usize, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    step(window, cx, |window, cx| editor(shell, diagram, cx).focus_handle(cx).is_focused(window))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_menus_offer_what_is_possible(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let greyed_out = |cx: &mut TestAppContext| {
+        let mut rows = all_rows(window, cx);
+        rows.retain(|row| row.starts_with('('));
+        rows
+    };
+    let at_first = ["(Open recent)", "(Undo)", "(Redo)", "(Cut)", "(Paste)", "(Select all)", "(Reset layout)"];
+    assert_eq!(greyed_out(cx), at_first);
+    drag_entity((0, 1), (40., 10.), window, &shell, cx);
+    assert_eq!(greyed_out(cx), ["(Open recent)", "(Redo)", "(Cut)", "(Paste)", "(Select all)"]);
+    use_row(1, 0, window, cx);
+    assert_eq!(greyed_out(cx), ["(Open recent)", "(Undo)", "(Cut)", "(Paste)", "(Select all)", "(Reset layout)"]);
+    use_row(1, 1, window, cx);
+    assert!(placed(&shell, 0, cx).1);
+    use_row(3, 4, window, cx);
+    assert!(!placed(&shell, 0, cx).1, "the layout is automatic again");
+    // In the code, the kit always offers all of Edit.
+    edit("\n", &shell, window, cx);
+    assert_eq!(greyed_out(cx), ["(Open recent)", "(Reset layout)"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn without_a_file_few_commands_are_possible(cx: &mut TestAppContext) {
+    let settings = Settings { recent: vec!["plan.kei".into()], ..Settings::default() };
+    let (window, _) = open_file(KeiFile::default(), settings, cx).await;
+    // Without a diagram, there is none to rename, to delete or to export.
+    let rows = menu_rows(3, window, cx);
+    assert_eq!(rows, ["Add diagram", "(Rename)", "(Delete)", "(Reset layout)"]);
+    press("escape", window, cx);
+    let nothing_to_export = |cx: &mut TestAppContext| {
+        let rows = submenu_rows(0, 6, window, cx);
+        assert!(rows.len() == 6 && rows.iter().all(|row| row.starts_with('(')), "{rows:?}");
+        press("escape", window, cx);
+        assert!(!shows("popup-menu", window, cx));
+    };
+    nothing_to_export(cx);
+
+    press(keys!("w"), window, cx);
+    let mut rows = all_rows(window, cx);
+    rows.retain(|row| !row.starts_with('('));
+    // The kit always opens a submenu that has rows, also if none of them is possible.
+    let possible =
+        ["New file", "Open", "Open recent", "Export", "Quit", "Copy", "Mode", "Report a problem", "About Keikaku"];
+    assert_eq!(rows, possible);
+    nothing_to_export(cx);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_menus_act_where_the_focus_is(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    let before = positions(&shell, 0, cx);
+    edit("\n", &shell, window, cx);
+    assert_ne!(code(&shell, cx), TEAMS);
+    use_row(1, 0, window, cx);
+    assert_eq!(code(&shell, cx), TEAMS);
+    assert!(types_into(0, &shell, window, cx));
+
+    drag_entity((0, 2), (30., 40.), window, &shell, cx);
+    let dragged = positions(&shell, 0, cx);
+    assert_ne!(dragged, before);
+    for (row, expected) in [(0, &before), (1, &dragged)] {
+        use_row(1, row, window, cx);
+        assert_eq!(positions(&shell, 0, cx), *expected);
+        assert!(focused("canvas", window, cx));
+    }
+    assert_eq!(code(&shell, cx), TEAMS);
+}
+
+/// The canvas and the code each have a second shortcut for it.
+#[gpui_kit::test]
+async fn redo_shows_the_same_shortcut_everywhere(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    step(window, cx, |window, cx| {
+        window.render_frame(cx);
+        let expected = KeyBinding::new(keys!("shift-z"), Redo, None);
+        let code = editor(&shell, 0, cx).focus_handle(cx);
+        for focus in [window.focused(cx).unwrap(), code] {
+            let shown = window.highest_precedence_binding_for_action_in(&Redo, &focus).unwrap();
+            assert_eq!(shown.keystrokes(), expected.keystrokes());
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn zooming_works_while_typing(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    let camera = |cx: &mut TestAppContext| cx.update(|cx| file(&shell, cx).camera);
+    let opened = camera(cx);
+    edit("\n", &shell, window, cx);
+    // Zoom in, Zoom out and 100%.
+    for (row, zoom) in [(0, opened.zoom * 1.25), (1, opened.zoom), (2, 1.)] {
+        use_row(2, row, window, cx);
+        assert!((camera(cx).zoom - zoom).abs() < 0.001, "{row}: {:?}", camera(cx));
+        assert!(types_into(0, &shell, window, cx));
+    }
+    use_row(2, 3, window, cx);
+    assert_eq!(camera(cx), opened, "everything is in view again");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn commands_from_a_menu_keep_their_focus(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    use_row(3, 1, window, cx);
+    assert!(shows("diagram-name", window, cx) && focused("diagram-name", window, cx));
+    use_row(0, 0, window, cx);
+    assert_eq!(tabs(&shell, cx), ["test", "[Untitled]"]);
+    assert!(focused("canvas", window, cx));
+    use_row(0, 8, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[test]"]);
+    assert!(focused("canvas", window, cx));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn add_and_delete_from_the_menu(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    use_row(3, 0, window, cx);
+    assert_eq!(listed(window, cx), ["Accounts", "Billing", "[Diagram 1]"]);
+    assert!(types_into(2, &shell, window, cx));
+    use_row(3, 2, window, cx);
+    answer("Delete \"Diagram 1\"?", "Delete", cx);
+    assert_eq!(listed(window, cx), ["Accounts", "[Billing]"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_file_menu_offers_recent_files(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let [plan, gone] = write_files(["plan.kei", "gone.kei"], &folder);
+    let (window, shell) = open_window(Settings::default(), cx).await;
+    assert_eq!(menu_rows(0, window, cx)[2], "(Open recent)");
+    press("escape", window, cx);
+
+    for path in [&plan, &gone] {
+        open_path(path, &shell, window, cx);
+        press(keys!("w"), window, cx);
+    }
+    let shown = |path: &Path| super::tabs::shown_path(path);
+    assert_eq!(submenu_rows(0, 2, window, cx), [shown(&gone), shown(&plan), "Clear list".into()]);
+    press("escape", window, cx);
+
+    use_submenu(0, 2, 1, window, cx);
+    assert_eq!(tabs(&shell, cx), ["[plan.kei]"]);
+    assert!(focused("canvas", window, cx));
+    cx.update(|cx| assert_eq!(saved(cx).recent, [plan.clone(), gone.clone()]));
+    fs::remove_file(&gone).unwrap();
+    use_submenu(0, 2, 1, window, cx);
+    assert_eq!(notifications(window, cx), ["Could not open gone.kei. There is no such file."]);
+    cx.update(|cx| assert_eq!(saved(cx).recent, [plan]));
+    // The line before it counts.
+    use_submenu(0, 2, 2, window, cx);
+    cx.update(|cx| assert!(saved(cx).recent.is_empty()));
+    assert_eq!(menu_rows(0, window, cx)[2], "(Open recent)");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_file_menu_opens_and_saves(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    use_row(0, 1, window, cx);
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    for row in [4, 5] {
+        use_row(0, row, window, cx);
+        save_at(None, cx);
+    }
+    menu_rows(0, window, cx);
+    cx.update_window(window, |_, window, cx| window.within("popup-menu").click(10usize, cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty(), "the last row quits");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn exports_from_the_menu_bar(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (window, shell) = open(cx).await;
+    use_submenu(0, 6, 0, window, cx);
+    save_at(Some(folder.path().join("Accounts.svg")), cx);
+    assert!(fs::read_to_string(folder.path().join("Accounts.svg")).unwrap().contains("<path"));
+    let copied = catch_copies(&shell, cx);
+    // The line between the two parts counts.
+    for row in [2, 6] {
+        use_submenu(0, 6, row, window, cx);
+    }
+    let sizes = copied.lock().unwrap().iter().map(|copied| (copied.width(), copied.height())).collect::<Vec<_>>();
+    let areas = [0, 1].map(|diagram| drawing(&shell, diagram, cx));
+    assert_eq!(sizes, [picture_size(areas[0]), picture_size(areas[0].union(&areas[1]))]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_mode_is_chosen_from_the_menu_bar(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    let checked = |cx: &mut TestAppContext| {
+        submenu_rows(2, 5, window, cx);
+        let checked = step(window, cx, |window, _| {
+            let mut rows = window.within("submenu").find_all_by_role(Role::MenuItem);
+            rows.retain(|row| row.checked() == Some(true));
+            rows.iter().map(|row| row.label().unwrap().to_string()).collect::<Vec<_>>()
+        });
+        press("escape", window, cx);
+        checked
+    };
+    assert_eq!(checked(cx), ["System"]);
+    use_submenu(2, 5, 2, window, cx);
+    cx.update(|cx| {
+        assert_eq!(cx.theme().background, hsla(Theme::default().dark.unwrap().background));
+        assert_eq!(saved(cx).mode, Mode::Dark);
+    });
+    assert_eq!(checked(cx), ["Dark"]);
+    // The menu at the top right changes it here too.
+    click_on("mode", window, cx);
+    click_on("Light", window, cx);
+    assert_eq!(checked(cx), ["Light"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_help_menu_reports_and_tells(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    use_row(4, 0, window, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/MarcelArt/keikaku/issues/new"));
+    cx.update(super::question::init);
+    use_row(4, 1, window, cx);
+    step(window, cx, |window, cx| {
+        let (question, close) = (window.find("question"), window.find("Close"));
+        assert_eq!(question.label(), Some(concat!("Keikaku ", env!("CARGO_PKG_VERSION"))));
+        assert_eq!((close.focused(), close.bounds().right()), (Some(true), question.bounds().right() - px(21.)));
+        assert!(["Save", "Cancel"].iter().all(|answer| window.try_find(*answer).is_none()));
+        window.press("escape", cx);
+    });
+    assert!(!shows("question", window, cx));
+    assert!(focused("canvas", window, cx));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn alt_and_f10_do_nothing_behind_a_question(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    cx.update(super::question::init);
+    step(window, cx, |window, _| window.activate_window());
+    let f10 = |cx: &mut TestAppContext| press("f10", window, cx);
+    let alt = |cx: &mut TestAppContext| {
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.simulate_modifiers_change(Modifiers::alt());
+        window.simulate_modifiers_change(Modifiers::none());
+        window.run_until_parked();
+    };
+    let keys = [&f10 as &dyn Fn(&mut TestAppContext), &alt];
+    // Without a question, both lead to the menu bar.
+    for key in keys {
+        key(cx);
+        press("down", window, cx);
+        assert!(shows("popup-menu", window, cx));
+        press("escape", window, cx);
+        assert!(!shows("popup-menu", window, cx) && focused("canvas", window, cx));
+    }
+    edit("plans {}\n", &shell, window, cx);
+    press(keys!("w"), window, cx);
+    for key in keys {
+        key(cx);
+        press("down", window, cx);
+        assert!(focused("Save", window, cx) && !shows("popup-menu", window, cx));
+    }
+    press("escape", window, cx);
+    assert_eq!(tabs(&shell, cx), ["[test*]"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn the_menu_bar_matches_the_spec(cx: &mut TestAppContext) {
+    let (window, _) = open_with(Settings { mode: Mode::Light, ..Settings::default() }, cx).await;
+    let titles = step(window, cx, |window, _| {
+        let strip = window.find("menu-bar").bounds();
+        assert_eq!((strip.origin, strip.size), (point(px(0.), px(0.)), size(px(1200.), px(30.))));
+        let titles = [0, 1, 2, 3, 4].map(|title: usize| window.within("app-menu-bar").within(title).find("menu"));
+        let labels = titles.iter().map(|title| title.label().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        assert_eq!(labels, ["File", "Edit", "View", "Diagram", "Help"]);
+        titles.map(|title| title.bounds())
+    });
+    assert_eq!(titles[0].left(), px(8.));
+    assert!(titles.iter().all(|title| title.size.height == px(24.)));
+    // The titles start at whole pixels, whatever the width of their text is.
+    assert!(titles.windows(2).all(|pair| (pair[1].left() - pair[0].right() - px(4.)).abs() < px(1.)), "{titles:?}");
+
+    menu_rows(0, window, cx);
+    let (menu, export) = step(window, cx, |window, _| {
+        let menu = window.find("popup-menu").bounds();
+        let rows = [0usize, 1, 2, 6].map(|row| window.within("popup-menu").find(row).bounds());
+        assert_eq!((menu.top() - titles[0].bottom(), menu.left()), (px(4.), titles[0].left()));
+        assert!(rows.iter().all(|row| row.size.height == px(26.)));
+        assert_eq!((rows[0].top() - menu.top(), rows[0].left() - menu.left()), (px(4.), px(4.)));
+        assert_eq!((rows[1].top() - rows[0].bottom(), rows[2].top() - rows[1].bottom()), (px(2.), px(2.)));
+        (menu, rows[3])
+    });
+    step(window, cx, |window, cx| window.within("popup-menu").click(6usize, cx));
+    step(window, cx, |window, cx| {
+        let submenu = window.find("submenu").bounds();
+        assert_eq!((submenu.left() - menu.right(), submenu.top() + px(4.)), (px(4.), export.top()));
+        let palette = &cx.global::<Look>().palette;
+        let quads = window.painted_quads().into_iter();
+        let quads =
+            quads.map(|quad| (quad.bounds.map(|length| px(length.as_f32() / window.scale_factor())), quad.background));
+        let quads = quads.collect::<Vec<_>>();
+        let filled = |bounds: Bounds<Pixels>, colour: Hex| quads.contains(&(bounds, hsla(colour).into()));
+        let soft = palette.panel.mix(palette.text, 0.07);
+        assert!([window.find("menu-bar").bounds(), menu, submenu].iter().all(|area| filled(*area, palette.panel)));
+        assert!(filled(titles[0], soft) && filled(export, soft));
     });
 }

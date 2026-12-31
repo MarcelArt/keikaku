@@ -51,6 +51,14 @@ impl History {
         }
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// The change to take back now.
     pub fn undo(&mut self) -> Option<Change> {
         let change = self.undo.pop()?;
@@ -103,8 +111,11 @@ mod tests {
     fn goes_back_and_forth() {
         let mut history = History::default();
         assert_eq!((history.undo(), history.redo()), (None, None));
+        assert_eq!((history.can_undo(), history.can_redo()), (false, false));
         (0..3).for_each(|i| history.add(change(0, i as f32)));
+        assert_eq!((history.can_undo(), history.can_redo()), (true, false));
         assert_eq!(history.undo(), Some(change(0, 2.)));
+        assert_eq!((history.can_undo(), history.can_redo()), (true, true));
         assert_eq!(history.undo(), Some(change(0, 1.)));
         assert_eq!(history.redo(), Some(change(0, 1.)));
 

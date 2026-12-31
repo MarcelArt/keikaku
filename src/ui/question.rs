@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::buttons::{FILLED_RADIUS, filled, focusable};
 
-gpui_kit::actions!(question, [NextAnswer, PreviousAnswer, Cancel]);
+gpui_kit::actions!(question, [NextAnswer, PreviousAnswer, Cancel, Nothing]);
 
 /// Where the keys of a question apply. Without a context of its own, the Tab key would go to the
 /// kit's root, which moves the focus through everything behind the question too.
@@ -23,6 +23,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", PreviousAnswer, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
     ]);
+    keep_menus_closed(CONTEXT, cx);
     cx.set_prompt_builder(|_, heading, detail, answers, handle, window, cx| {
         let question = cx.new(|cx| Question {
             heading: heading.to_string().into(),
@@ -31,6 +32,12 @@ pub fn init(cx: &mut App) {
         });
         handle.with_view(question, window, cx)
     });
+}
+
+/// Keeps Alt and F10 in `context` from leading to the menu bar, which leaves a key alone that does
+/// something else.
+pub fn keep_menus_closed(context: &str, cx: &mut App) {
+    cx.bind_keys(["alt", "f10"].map(|key| KeyBinding::new(key, Nothing, Some(context))));
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,6 +71,11 @@ pub async fn choose(
     cx: &mut AsyncWindowContext,
 ) -> Answer {
     ask_with(heading, detail, vec![PromptButton::ok(main), PromptButton::new(other)], cx).await
+}
+
+/// Tells something that needs no answer, so there is only a Close button.
+pub async fn tell(heading: &str, detail: &str, cx: &mut AsyncWindowContext) {
+    ask_with(heading, detail, vec![PromptButton::ok("Close")], cx).await;
 }
 
 async fn ask_with(heading: &str, detail: &str, answers: Vec<PromptButton>, cx: &mut AsyncWindowContext) -> Answer {
@@ -190,6 +202,7 @@ impl Render for Question {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|question, _: &NextAnswer, window, cx| question.step(1, window, cx)))
             .on_action(cx.listener(|question, _: &PreviousAnswer, window, cx| question.step(-1, window, cx)))
+            .on_action(|_: &Nothing, _, _| {})
             .child(question)
     }
 }
