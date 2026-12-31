@@ -27,7 +27,7 @@ What differs from the design below:
 - The app is under the MIT licence, which the owner chose. The Modus theme was removed for this, because it is under GPL-3.0-or-later. It is still in the older commits, together with its licence.
 - `THIRD-PARTY-NOTICES.md` now also names the fonts and the icons, because the packages contain them. The zip and the disk image contain both licence files too. The licences of the Rust crates are not collected.
 - `Info.plist` names `.kei` files, or Finder would never offer the app for one. On Linux, `.kei` has no file type of its own yet, so a file manager does not offer Keikaku by itself.
-- The icon was drawn for this step, from an entity and a relationship in the colours of the default theme. The owner has not seen it yet. `just icons` makes the other files from `packaging/icon.svg`.
+- The icon is 計画 (keikaku, "plan") in the colours of the default theme, as the owner asked. It is drawn as lines, so no font's licence applies to it. `just icons` makes the other files from `packaging/icon.svg`.
 - `PKGBUILD` names the licence itself instead of reading it from a variable.
 - On Windows, `keikaku --version` shows nothing in a terminal, because the release build has no console.
 
