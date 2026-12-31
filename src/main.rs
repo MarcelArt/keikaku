@@ -16,7 +16,10 @@ mod watch;
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, AppContext as _, TaskExt as _, TitlebarOptions, Window, WindowOptions, px, size};
+use gpui_kit::{
+    App, AppContext as _, Bounds, DEFAULT_WINDOW_SIZE, TaskExt as _, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, px, size,
+};
 
 /// The app's identity on every platform. The Linux desktop file and the macOS bundle use it too.
 pub const APP_ID: &str = "art.bangmarcel.keikaku";
@@ -39,7 +42,10 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         ui::init(settings::folder(), cx);
+        // The size is the one that the window gets when it is no longer maximized.
+        let bounds = WindowBounds::Maximized(Bounds::centered(None, DEFAULT_WINDOW_SIZE, cx));
         let options = WindowOptions {
+            window_bounds: Some(bounds),
             titlebar: Some(TitlebarOptions { title: Some("Keikaku".into()), ..Default::default() }),
             window_min_size: Some(size(px(800.), px(500.))),
             app_id: Some(APP_ID.into()),
@@ -47,6 +53,10 @@ fn main() {
         };
         let at_start = opened.clone();
         let open = move |window: &mut Window, cx: &mut App| {
+            // On X11, GPUI asks for this before the window is on screen, and window managers ignore that.
+            if cfg!(target_os = "linux") && !window.is_maximized() {
+                window.zoom_window();
+            }
             cx.new(|cx| {
                 let mut shell = ui::Shell::new(window, cx);
                 shell.watch_files(window, cx);
