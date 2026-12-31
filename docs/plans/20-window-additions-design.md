@@ -1,6 +1,6 @@
 # 20 · Design of the menu bar, Preferences and the cheat sheet
 
-**Status:** Open
+**Status:** Done (2026-12-31)
 
 [Back to the index](00-README.md) · Needs: [01](01-window-design.md) · Used by: [21](21-menu-bar.md), [22](22-code-panel-side.md), [23](23-preferences.md), [24](24-cheat-sheet.md)
 

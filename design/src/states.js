@@ -7,6 +7,7 @@ const sheet = (mode, P) => {
   const end = (x, s, many) => many ? `M${x + s * 11},20L${x},14.5M${x + s * 11},20L${x},25.5` : `M${x + s * 7},14.5V25.5`;
   const line = (y, label, a, b, c = '') => `<g transform="translate(0 ${y})"${c ? ` style="--c:var(--${c})"` : ''}><rect x="0" y="5" width="46" height="30" rx="7"/><rect x="196" y="5" width="46" height="30" rx="7"/><path d="M46,20H196"/><path d="${end(46, 1, a)}${end(196, -1, b)}"/><text class="k" x="258" y="25">${label}</text></g>`;
   const chen = (y, label, a, b) => `<g transform="translate(0 ${y})"><rect x="0" y="5" width="46" height="30" rx="7"/><rect x="196" y="5" width="46" height="30" rx="7"/><path d="M46,20H196"/><text x="54" y="14">${a}</text><text x="180" y="14">${b}</text><text class="k" x="258" y="25">${label}</text></g>`;
+  const menus = DIR.menus({side: 'right', mode}), colour = DIR.topics.find(([heading]) => heading === 'Add a colour');
   const li = (n, k = '', more = '') => `<button class="li ${k}">${n}${more}</button>`;
   return `<section class="scope" data-mode="${mode}" style="${Object.entries(P).map(([k, v]) => `--${k}:${v}`).join(';')}">
 <h2>Colour modes: pastel, bold, outline</h2><div class="row">${en('invoices', 'blue')}${en('invoices', 'blue', 'bold')}${en('invoices', 'blue', 'outline')}</div>
@@ -21,7 +22,11 @@ const sheet = (mode, P) => {
 <h2>Nothing open, and a file without diagrams</h2><div class="row"><div class="empty" style="flex:1"><span>No file is open</span><div style="display:flex;gap:8px"><button class="btn main">New file</button><button class="btn">Open</button></div></div><div class="empty" style="flex:1"><span>This file has no diagrams</span><button class="btn main">Add diagram</button></div></div>
 <h2>Autocomplete, and the message on a mistake</h2><div class="row"><div class="fl list"><div class="on">teams<em>entity</em></div><div>team_members<em>entity</em></div><div>title<em>setting</em></div></div><div class="fl tip">Add a colon before the brackets.</div></div>
 <h2>Notifications</h2><div class="row"><div class="fl toast">${K.icon('check', 16)}<div><b>Exported Crafting.svg</b><span>To Documents</span></div><button>Show in folder</button></div><div class="fl toast"><span style="color:var(--red)">${K.icon('circle-alert', 16)}</span><div><b>Could not save schema.kei</b><span>The folder no longer exists.</span></div></div></div>
-<h2>A custom theme with a mistake</h2><div class="fl" style="width:234px;padding:5px"><button class="mi">${K.icon('check', 14)}<span>Gruvbox (copy)</span><span style="margin-left:auto;color:var(--red)">${K.icon('circle-alert', 14)}</span></button></div></section>`;
+<h2>A custom theme with a mistake</h2><div class="fl" style="width:234px;padding:5px"><button class="mi">${K.icon('check', 14)}<span>Gruvbox (copy)</span><span style="margin-left:auto;color:var(--red)">${K.icon('circle-alert', 14)}</span></button></div>
+<h2>Menu bar: a submenu, checks, shortcuts, and commands that are not possible</h2><div class="top" style="height:292px"><div class="strip">${DIR.bar(menus, 2, 7)}</div></div><div class="top" style="height:236px;margin-top:18px"><div class="strip">${DIR.bar(menus, 1)}</div></div>
+<h2>Preferences</h2>${DIR.preferences({side: 'right', mode, clear: false})}
+<h2>Cheat sheet: an example, and one that was just copied</h2><div class="fl sheet"><header><b>Cheat sheet</b><button class="add">${K.icon('x', 16)}</button></header><div class="topics"><section><h4>${colour[0]}</h4>${colour[1].map((e, i) => DIR.example(e, i, i === 1)).join('')}${DIR.colours()}</section></div></div>
+<h2>Below the code: a mistake, no mistake, and the cheat sheet open</h2><div class="rows"><div class="fl status">${DIR.status({line: 23, msg: 'Add a colon before the brackets.'})}</div><div class="fl status">${DIR.status()}</div><div class="fl status">${DIR.status(null, true)}</div></div></section>`;
 };
 document.body.innerHTML += sheet('light', PALETTES.mono.light) + sheet('dark', PALETTES.mono.dark); document.documentElement.dataset.ready = 1;
 })();

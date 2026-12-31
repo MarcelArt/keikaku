@@ -94,6 +94,14 @@ pub fn coloured(code: &'static str, cx: &App) -> StyledText {
 
 It works out the colours in every frame, so a change of theme needs no extra work. The examples are short, and the panel is only drawn while it is open.
 
+**Approved in step 20:** the examples are in Geist Mono at 12.5 px with lines of 19 px, and not at 14 px as in the editor, because the longest one has 35 characters. Ligatures are off, because Geist Mono draws `<>` as one sign, which hides the two characters to type. Set both on the element around the code. *Not compiled:*
+
+```rust
+.font_features(FontFeatures(Arc::new(vec![("liga".into(), 0)])))
+```
+
+`FontFeatures::disable_ligatures()` is not enough. It only turns off `calt`, and Geist Mono has its ligatures in `liga`.
+
 ### 3. The panel
 
 `CheatSheet` in `src/ui/cheat_sheet.rs` is a view that `Shell` keeps for as long as the app runs, so that it opens where it was scrolled to. It holds a `WeakEntity<Shell>` for its close button, a `ScrollHandle`, and which example was copied last.
