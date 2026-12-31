@@ -38,7 +38,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 20 | ✅ Done | [Design of the menu bar, Preferences and the cheat sheet](20-window-additions-design.md) | The additions in the mock-up, approved, with their values in the spec | 01 |
 | 21 | ✅ Done | [Menu bar](21-menu-bar.md) | File, Edit, View, Diagram and Help hold every command, and the folder button is gone | 18, 20 |
 | 22 | ✅ Done | [The side of the code panel](22-code-panel-side.md) | The View menu puts the code on the left or on the right, and the next start remembers it | 21 |
-| 23 | Open | [Preferences](23-preferences.md) | A dialog with the side of the code panel, the mode and the background of exports | 22 |
+| 23 | ✅ Done | [Preferences](23-preferences.md) | A dialog with the side of the code panel, the mode and the background of exports | 22 |
 | 24 | Open | [Cheat sheet](24-cheat-sheet.md) | F1 shows how to write code beside the code panel, and a click copies an example | 22 |
 
 ## Open decisions

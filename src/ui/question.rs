@@ -1,9 +1,10 @@
-//! Questions that have to be answered before anything else, such as whether to save a file.
+//! Questions that have to be answered before anything else, such as whether to save a file. The look of
+//! every dialog is here too.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AsyncWindowContext, BoxShadow, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    App, AsyncWindowContext, BoxShadow, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     PromptButton, PromptLevel, PromptResponse, Role, SharedString, TestSupportExt as _, Window, black, div, point, px,
     relative,
 };
@@ -38,6 +39,40 @@ pub fn init(cx: &mut App) {
 /// something else.
 pub fn keep_menus_closed(context: &str, cx: &mut App) {
     cx.bind_keys(["alt", "f10"].map(|key| KeyBinding::new(key, Nothing, Some(context))));
+}
+
+/// Covers the window, so that a dialog in the middle is all that can be used.
+pub fn backdrop(cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.overlay)
+        .font_family(theme.font_family.clone())
+        .text_size(px(14.))
+        .text_color(theme.foreground)
+}
+
+/// The box of a dialog with its heading, but without the space around what is in it.
+pub fn dialog(heading: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .w(px(404.))
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(15.))
+        .shadow(vec![BoxShadow {
+            color: black().opacity(0.18),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(36.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).child(heading.into()))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -159,45 +194,17 @@ impl Render for Question {
             .detail
             .clone()
             .map(|detail| div().mt(px(7.)).text_color(theme.muted_foreground).line_height(relative(1.4)).child(detail));
-        let question = div()
-            .w(px(404.))
+        let question = dialog(self.heading.clone(), cx)
             .pt(px(22.))
             .px(px(20.))
             .pb(px(18.))
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(15.))
-            .shadow(vec![BoxShadow {
-                color: black().opacity(0.18),
-                offset: point(px(0.), px(12.)),
-                blur_radius: px(36.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(relative(1.2))
-                    .child(self.heading.clone()),
-            )
             .children(detail)
             .child(row.mt(px(21.)))
             .id("question")
             .test_support()
             .role(Role::AlertDialog)
             .aria_label(self.heading.clone());
-        div()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.overlay)
-            .font_family(theme.font_family.clone())
-            .text_size(px(14.))
-            .text_color(theme.foreground)
+        backdrop(cx)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|question, _: &NextAnswer, window, cx| question.step(1, window, cx)))

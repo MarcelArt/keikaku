@@ -11,8 +11,8 @@ use std::{
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AsyncWindowContext, Context, DragMoveEvent, Empty, Entity, EntityId, Focusable as _, FontWeight, MouseButton,
-    PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
+    App, AsyncWindowContext, Context, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable as _, FontWeight,
+    MouseButton, PathPromptOptions, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div, px,
 };
 
 use super::{
@@ -262,12 +262,18 @@ impl Shell {
     }
 
     fn front_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What had the focus may be gone, and with it all shortcuts.
-        let focus = self.front().map_or(self.focus.clone(), |tab| tab.canvas.focus_handle(cx));
-        focus.focus(window, cx);
+        // What had the focus may be gone, and with it all shortcuts. The Preferences keep it.
+        if self.preferences.is_none() {
+            self.first_focus(cx).focus(window, cx);
+        }
         self.retitle(window, cx);
         self.remember_tabs(cx);
         cx.notify();
+    }
+
+    /// What has the focus when a file comes to the front, or when none is open.
+    pub fn first_focus(&self, cx: &App) -> FocusHandle {
+        self.front().map_or(self.focus.clone(), |tab| tab.canvas.focus_handle(cx))
     }
 
     fn retitle(&self, window: &mut Window, cx: &App) {

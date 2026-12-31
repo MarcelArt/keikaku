@@ -4608,6 +4608,223 @@ async fn the_export_menu_matches_the_spec(cx: &mut TestAppContext) {
     });
 }
 
+/// Every choice in the Preferences, in the order of the Tab key.
+const PREFERENCES: [&str; 7] = [
+    "Code panel-Left",
+    "Code panel-Right",
+    "Mode-System",
+    "Mode-Light",
+    "Mode-Dark",
+    "Background of exports-Filled",
+    "Background of exports-Transparent",
+];
+
+/// Which choices the open Preferences mark as the current ones.
+fn preferred(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<&'static str> {
+    step(window, cx, |window, _| {
+        PREFERENCES.into_iter().filter(|choice| window.find(*choice).checked() == Some(true)).collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn preferences_apply_at_once(cx: &mut TestAppContext) {
+    let (window, _) = open_with(Settings { mode: Mode::Light, ..Settings::default() }, cx).await;
+    press(keys!(","), window, cx);
+    assert_eq!(preferred(window, cx), ["Code panel-Left", "Mode-Light", "Background of exports-Filled"]);
+
+    click_on("Code panel-Right", window, cx);
+    step(window, cx, |window, _| assert_eq!(window.find("code").bounds().right(), px(1200. - 12.)));
+    cx.update(|cx| assert_eq!(saved(cx).code_side, Side::Right));
+    assert_eq!(preferred(window, cx), ["Code panel-Right", "Mode-Light", "Background of exports-Filled"]);
+
+    click_on("Mode-Dark", window, cx);
+    cx.update(|cx| {
+        assert_eq!(cx.theme().background, hsla(Theme::default().dark.unwrap().background));
+        assert_eq!(saved(cx).mode, Mode::Dark);
+    });
+    assert_eq!(preferred(window, cx), ["Code panel-Right", "Mode-Dark", "Background of exports-Filled"]);
+
+    click_on("Background of exports-Transparent", window, cx);
+    cx.update(|cx| assert!(saved(cx).transparent_background));
+    let chosen = ["Code panel-Right", "Mode-Dark", "Background of exports-Transparent"];
+    assert_eq!(preferred(window, cx), chosen);
+    // The current choice stays when it is clicked again.
+    chosen.into_iter().for_each(|choice| click_on(choice, window, cx));
+    assert_eq!(preferred(window, cx), chosen);
+
+    // What changes elsewhere shows the next time.
+    click_on("Close", window, cx);
+    assert!(!shows("preferences", window, cx));
+    move_code(window, cx);
+    press(keys!(","), window, cx);
+    assert_eq!(preferred(window, cx), ["Code panel-Left", "Mode-Dark", "Background of exports-Transparent"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn preferences_open_from_the_menu(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    edit("plans {}\n", &shell, window, cx);
+    assert!(types_into(0, &shell, window, cx));
+    use_row(0, 10, window, cx);
+    assert!(shows("preferences", window, cx) && !types_into(0, &shell, window, cx));
+    let before = cx.update(|cx| file(&shell, cx).text(cx));
+    press("x", window, cx);
+    cx.update(|cx| assert_eq!(file(&shell, cx).text(cx), before));
+    press("tab", window, cx);
+    assert!(focused("Code panel-Left", window, cx));
+    press("escape", window, cx);
+    assert!(!shows("preferences", window, cx) && types_into(0, &shell, window, cx));
+}
+
+#[gpui_kit::test]
+async fn nothing_happens_behind_the_preferences(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    step(window, cx, |window, _| window.activate_window());
+    edit("plans {}\n", &shell, window, cx);
+    press(keys!(","), window, cx);
+    let shortcuts = [keys!("n"), keys!("w"), keys!("s"), keys!("o"), keys!("shift-e"), keys!(","), "f1", "f2", "f10"];
+    for keys in shortcuts.into_iter().chain(["alt"]) {
+        if keys == "alt" { tap_alt(window, cx) } else { press(keys, window, cx) }
+        press("down", window, cx);
+        assert_eq!(tabs(&shell, cx), ["[test*]"], "{keys}");
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt(), "{keys}");
+        let menus = ["popup-menu", "export-rows", "diagram-name"];
+        assert!(menus.into_iter().all(|id| !shows(id, window, cx)), "{keys}");
+    }
+    // Neither does the mouse reach anything.
+    step(window, cx, |window, cx| {
+        let (position, camera) = (empty(window, cx), file(&shell, cx).camera);
+        let delta = ScrollDelta::Lines(point(0., 3.));
+        window.dispatch_event(ScrollEvent { position, delta, ..Default::default() }.to_platform_input(), cx);
+        assert_eq!(file(&shell, cx).camera, camera);
+        click(window.find("new").bounds().center(), window, cx);
+    });
+    assert_eq!(tabs(&shell, cx), ["[test*]"]);
+    // One Escape is enough, and everything works again.
+    press("escape", window, cx);
+    assert!(!shows("preferences", window, cx) && types_into(0, &shell, window, cx));
+    press(keys!("n"), window, cx);
+    assert_eq!(tabs(&shell, cx), ["test*", "[Untitled]"]);
+}
+
+#[gpui_kit::test]
+async fn preferences_work_without_a_mouse(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    press(keys!(","), window, cx);
+    for button in PREFERENCES.into_iter().chain(["Close", PREFERENCES[0]]) {
+        press("tab", window, cx);
+        assert!(focused(button, window, cx), "{button}");
+    }
+    press("shift-tab", window, cx);
+    assert!(focused("Close", window, cx));
+    (0..5).for_each(|_| press("tab", window, cx));
+    step(window, cx, |window, _| assert_eq!(window.find("Mode-Dark").label(), Some("Mode: Dark")));
+    press("enter", window, cx);
+    cx.update(|cx| assert_eq!(saved(cx).mode, Mode::Dark));
+    assert!(focused("Mode-Dark", window, cx));
+    // The canvas gets the focus back, so its shortcuts work.
+    (0..3).for_each(|_| press("tab", window, cx));
+    press("enter", window, cx);
+    assert!(!shows("preferences", window, cx) && focused("canvas", window, cx));
+}
+
+#[gpui_kit::test]
+async fn preferences_match_the_spec(cx: &mut TestAppContext) {
+    let (window, _) = open_with(Settings { mode: Mode::Light, ..Settings::default() }, cx).await;
+    press(keys!(","), window, cx);
+    step(window, cx, |window, cx| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let (dialog, close) = (bounds("preferences"), bounds("Close"));
+        assert_eq!(dialog.size.width, px(404.));
+        let off = dialog.center() - window.viewport_size().center();
+        assert!(off.x.abs() < px(1.) && off.y.abs() < px(1.), "{off:?}");
+
+        // 20 px of space, and a border of 1 px.
+        let rows = ["Code panel", "Mode", "Background of exports"].map(bounds);
+        assert!(rows.iter().all(|row| row.size == size(px(404. - 42.), px(44.))), "{rows:?}");
+        assert_eq!((rows[1].top(), rows[2].top()), (rows[0].bottom(), rows[1].bottom()));
+        // The heading is a line of 18 px, which is 1.2 times as high.
+        assert!((rows[0].top() - dialog.top() - px(21. + 21.6 + 10.)).abs() < px(1.));
+        assert_eq!((close.right(), close.size.height), (dialog.right() - px(21.), px(33.)));
+        assert!((close.top() - rows[2].bottom() - px(14.)).abs() < px(1.));
+        assert!((dialog.bottom() - close.bottom() - px(21.)).abs() < px(1.));
+
+        let choices = PREFERENCES.map(bounds);
+        assert!(choices.iter().all(|choice| choice.size.height == px(26.)));
+        // The group has 2 px of space, and reaches to the end of the row.
+        assert_eq!(choices[1].right(), rows[0].right() - px(2.));
+        assert!((choices[1].left() - choices[0].right() - px(2.)).abs() < px(1.));
+
+        let palette = &cx.global::<Look>().palette;
+        let quads = window.painted_quads().into_iter();
+        let quads =
+            quads.map(|quad| (quad.bounds.map(|length| px(length.as_f32() / window.scale_factor())), quad.background));
+        let quads = quads.collect::<Vec<_>>();
+        let filled = |id: &&'static str| quads.contains(&(bounds(id), hsla(palette.accent).into()));
+        let current = ["Code panel-Left", "Mode-Light", "Background of exports-Filled"];
+        assert_eq!(PREFERENCES.into_iter().filter(filled).collect::<Vec<_>>(), current);
+        assert!(filled(&"Close"));
+    });
+}
+
+#[gpui_kit::test]
+async fn a_question_comes_before_the_preferences(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    // The app's own question, because it has to be above the dialog.
+    cx.update(super::question::init);
+    edit("plans {}\n", &shell, window, cx);
+    press(keys!(","), window, cx);
+    for (by_mouse, next) in [(true, PREFERENCES[0]), (false, PREFERENCES[1])] {
+        press(keys!("q"), window, cx);
+        step(window, cx, |window, _| assert_eq!(window.find("question").label(), Some("Save changes to test?")));
+        assert!(shows("preferences", window, cx) && focused("Save", window, cx));
+        if by_mouse { click_on("Cancel", window, cx) } else { press("escape", window, cx) }
+        assert!(!shows("question", window, cx) && shows("preferences", window, cx));
+        // The dialog has the focus again where it was, and not the file that the question was about.
+        press("tab", window, cx);
+        assert!(focused(next, window, cx), "{next}");
+    }
+    press("escape", window, cx);
+    assert!(!shows("preferences", window, cx) && types_into(0, &shell, window, cx));
+}
+
+#[gpui_kit::test]
+async fn preferences_never_lose_the_focus(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("plan.kei");
+    fs::write(&path, EXAMPLE).unwrap();
+    let (window, shell) = open(cx).await;
+    // They stand above a menu that is open, and a click in them closes it.
+    click_on("mode", window, cx);
+    press(keys!(","), window, cx);
+    step(window, cx, |window, cx| click(window.find("Light").bounds().center(), window, cx));
+    cx.update(|cx| assert_eq!(saved(cx).mode, Mode::System));
+    assert!(shows("modes", window, cx));
+    click_on("Mode-Dark", window, cx);
+    assert!(!shows("modes", window, cx) && shows("preferences", window, cx));
+    // What had the focus is gone.
+    press("escape", window, cx);
+    assert!(!shows("preferences", window, cx) && focused("canvas", window, cx));
+
+    // Someone opens a file from outside.
+    press(keys!(","), window, cx);
+    open_path(&path, &shell, window, cx);
+    assert_eq!(tabs(&shell, cx), ["test", "[plan.kei]"]);
+    press("tab", window, cx);
+    assert!(focused("Code panel-Left", window, cx));
+    press("escape", window, cx);
+    assert!(!shows("preferences", window, cx) && focused("canvas", window, cx));
+
+    // It works without a file too.
+    (0..2).for_each(|_| press(keys!("w"), window, cx));
+    press(keys!(","), window, cx);
+    click_on("Mode-Light", window, cx);
+    press("escape", window, cx);
+    press(keys!("n"), window, cx);
+    assert_eq!(tabs(&shell, cx), ["[Untitled]"]);
+}
+
 /// The rows of an open menu of the menu bar, or of the submenu in it. One that is not possible stands in
 /// brackets.
 #[cfg(not(target_os = "macos"))]
@@ -4662,7 +4879,6 @@ fn all_rows(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
 }
 
 /// Whether the code of a diagram has the focus.
-#[cfg(not(target_os = "macos"))]
 fn types_into(diagram: usize, shell: &Entity<Shell>, window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
     step(window, cx, |window, cx| editor(shell, diagram, cx).focus_handle(cx).is_focused(window))
 }
@@ -4717,6 +4933,7 @@ async fn without_a_file_few_commands_are_possible(cx: &mut TestAppContext) {
         "Open",
         "Open recent",
         "Export",
+        "Preferences",
         "Quit",
         "Copy",
         "Code panel on the right",
@@ -4851,7 +5068,7 @@ async fn the_file_menu_opens_and_saves(cx: &mut TestAppContext) {
         save_at(None, cx);
     }
     menu_rows(0, window, cx);
-    cx.update_window(window, |_, window, cx| window.within("popup-menu").click(10usize, cx)).unwrap();
+    cx.update_window(window, |_, window, cx| window.within("popup-menu").click(12usize, cx)).unwrap();
     cx.run_until_parked();
     assert!(cx.windows().is_empty(), "the last row quits");
 }
@@ -4920,6 +5137,14 @@ async fn the_help_menu_reports_and_tells(cx: &mut TestAppContext) {
     assert!(focused("canvas", window, cx));
 }
 
+/// Presses the Alt key alone, and releases it again.
+fn tap_alt(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let mut window = VisualTestContext::from_window(window, cx);
+    window.simulate_modifiers_change(Modifiers::alt());
+    window.simulate_modifiers_change(Modifiers::none());
+    window.run_until_parked();
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 async fn alt_and_f10_do_nothing_behind_a_question(cx: &mut TestAppContext) {
@@ -4927,12 +5152,7 @@ async fn alt_and_f10_do_nothing_behind_a_question(cx: &mut TestAppContext) {
     cx.update(super::question::init);
     step(window, cx, |window, _| window.activate_window());
     let f10 = |cx: &mut TestAppContext| press("f10", window, cx);
-    let alt = |cx: &mut TestAppContext| {
-        let mut window = VisualTestContext::from_window(window, cx);
-        window.simulate_modifiers_change(Modifiers::alt());
-        window.simulate_modifiers_change(Modifiers::none());
-        window.run_until_parked();
-    };
+    let alt = |cx: &mut TestAppContext| tap_alt(window, cx);
     let keys = [&f10 as &dyn Fn(&mut TestAppContext), &alt];
     // Without a question, both lead to the menu bar.
     for key in keys {

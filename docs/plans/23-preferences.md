@@ -1,8 +1,19 @@
 # 23 · Preferences
 
-**Status:** Open
+**Status:** Done (2026-12-31)
 
 [Back to the index](00-README.md) · Needs: [22](22-code-panel-side.md) · Used by: nothing yet
+
+## Result
+
+The dialog works as described below. It was compared with the spec in both variants, in a virtual desktop on Linux. UI tests cover the mouse, the Tab key, Alt and F10. Trying Alt and F10 by hand, on the owner's desktop, is still to do. The menu on macOS was not seen.
+
+Four things were needed that the design does not mention:
+
+- `ShowExportMenu` was registered in `render`, so its shortcut worked behind the dialog. It is in `Shell::commands` now.
+- A question about a file shows that file, which took the focus away from the dialog. `front_changed` leaves the focus alone while the dialog is open.
+- What had the focus before may be gone when the dialog closes, such as a menu that was open. The canvas gets the focus then.
+- The dialog is `deferred`, because the kit's menus are too and would stand above it.
 
 ## Goal
 

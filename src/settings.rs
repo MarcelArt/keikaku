@@ -25,11 +25,9 @@ pub enum Side {
 }
 
 impl Side {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the Preferences dialog offers them"))]
     pub const ALL: [Side; 2] = [Self::Left, Self::Right];
 
     /// The name in the Preferences dialog.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the Preferences dialog shows it"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Left => "Left",

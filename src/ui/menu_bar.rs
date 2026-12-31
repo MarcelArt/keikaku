@@ -27,7 +27,7 @@ use crate::{
 // everywhere, also in the code.
 gpui_kit::actions!(
     menu_bar,
-    [AddDiagram, DeleteDiagram, ResetLayout, MoveCodePanel, ClearRecent, ReportProblem, About]
+    [AddDiagram, DeleteDiagram, ResetLayout, MoveCodePanel, ClearRecent, ShowPreferences, ReportProblem, About]
 );
 
 /// Opens one of the recent files.
@@ -113,11 +113,12 @@ impl Shown {
         let mut help = vec![MenuItem::action("Report a problem", ReportProblem)];
 
         let (about, quit) = (MenuItem::action("About Keikaku", About), MenuItem::action("Quit", Quit));
+        let preferences = MenuItem::action("Preferences", ShowPreferences);
         let mut menus = Vec::new();
         if mac {
-            menus.push(Menu::new("Keikaku").items([about, line(), quit]));
+            menus.push(Menu::new("Keikaku").items([about, preferences, line(), quit]));
         } else {
-            file.extend([line(), quit]);
+            file.extend([line(), preferences, line(), quit]);
             help.push(about);
         }
         menus.extend([
@@ -230,7 +231,7 @@ mod tests {
     }
 
     /// What all platforms have in common.
-    const FILE: [&str; 22] = [
+    const FILE: [&str; 24] = [
         "New file",
         "Open",
         "Open recent",
@@ -252,6 +253,8 @@ mod tests {
         "–",
         "Close tab",
         // Only where the app has no menu of its own.
+        "–",
+        "Preferences",
         "–",
         "Quit",
     ];
@@ -279,7 +282,7 @@ mod tests {
             (title.to_string(), rows.collect::<Vec<_>>())
         });
         assert_eq!(menus, expected.collect::<Vec<_>>());
-        for once in ["Quit", "About Keikaku"] {
+        for once in ["Quit", "Preferences", "About Keikaku"] {
             assert_eq!(menus.iter().flat_map(|(_, rows)| rows).filter(|row| *row == once).count(), 1, "{once}");
         }
     }
@@ -294,7 +297,7 @@ mod tests {
 
     #[test]
     fn macos_has_a_menu_for_the_app() {
-        let app = &["About Keikaku", "–", "Quit"];
+        let app = &["About Keikaku", "Preferences", "–", "Quit"];
         let menus: [(&str, &[&str]); 6] = [
             ("Keikaku", app),
             ("File", &FILE[..20]),

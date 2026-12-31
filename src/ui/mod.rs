@@ -20,6 +20,7 @@ mod look;
 mod menu_bar;
 mod notification;
 mod open_file;
+mod preferences;
 mod question;
 mod tabs;
 mod theme_menu;
@@ -35,6 +36,7 @@ use std::{
     rc::Rc,
 };
 
+use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Redo, ShowCompletions, Undo},
@@ -43,7 +45,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, Subscription,
-    TestSupportExt as _, Window, black, div, point, px,
+    TestSupportExt as _, Window, black, deferred, div, point, px,
 };
 
 use crate::{
@@ -58,10 +60,11 @@ use export_menu::Export;
 use look::Look;
 use menu_bar::{
     About, AddDiagram, ChooseMode, ClearRecent, DeleteDiagram, MenuBar, MoveCodePanel, OpenRecent, ReportProblem,
-    ResetLayout,
+    ResetLayout, ShowPreferences,
 };
 use notification::Notifications;
 use open_file::OpenFile;
+use preferences::Preferences;
 use tabs::Tab;
 
 gpui_kit::actions!(keikaku, [Quit]);
@@ -113,6 +116,7 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     cx.set_global(Catalogue::load(&config.themes()));
     cx.set_global(config);
     question::init(cx);
+    preferences::init(cx);
     let on_canvas = Some(canvas::CONTEXT);
     if !cfg!(target_os = "macos") {
         // Before the others, because the menu bar shows the shortcut that was bound last.
@@ -120,6 +124,7 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     }
     cx.bind_keys([
         KeyBinding::new(keys!("q"), Quit, None),
+        KeyBinding::new(keys!(","), ShowPreferences, None),
         KeyBinding::new(keys!("n"), tabs::New, None),
         KeyBinding::new(keys!("o"), tabs::Open, None),
         KeyBinding::new(keys!("s"), tabs::Save, None),
@@ -205,6 +210,8 @@ pub struct Shell {
     notifications: Entity<Notifications>,
     /// Whether the Export menu is open.
     export_open: bool,
+    /// The Preferences dialog, while it is open.
+    preferences: Option<Entity<Preferences>>,
     /// Puts a picture on the clipboard. It stays for as long as the app runs.
     copy: export_menu::CopyPicture,
     /// While the code panel's edge is dragged, how far it is to the right of the pointer.
@@ -279,6 +286,7 @@ impl Shell {
             menu_bar: cx.new(MenuBar::new),
             notifications,
             export_open: false,
+            preferences: None,
             copy: export_menu::system_clipboard(),
             resizing: None,
             _system: system,
@@ -287,6 +295,10 @@ impl Shell {
 
     /// Lets `whole` carry out every command that is possible now. The menu bar offers exactly those.
     fn commands(&self, whole: Div, cx: &mut Context<Self>) -> Div {
+        // The Preferences have to be closed first.
+        if self.preferences.is_some() {
+            return whole;
+        }
         let whole = whole
             .on_action(command(cx, |shell, _: &tabs::New, window, cx| shell.new_file(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::Open, window, cx| shell.open(window, cx)))
@@ -296,6 +308,12 @@ impl Shell {
                 shell.set_code_side(cx.global::<Config>().settings.code_side.other(), window, cx);
             }))
             .on_action(cx.listener(|_, ChooseMode(mode), window, cx| theme_menu::choose_mode(*mode, window, cx)))
+            .on_action(command(cx, |shell, _: &ShowPreferences, window, cx| {
+                let this = cx.weak_entity();
+                shell.preferences = Some(cx.new(|cx| Preferences::new(this, window, cx)));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &export_menu::ShowExportMenu, _, cx| shell.show_export_menu(cx)))
             .on_action(|_: &ReportProblem, _, cx| cx.open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new")))
             .on_action(cx.listener(|_, _: &About, window, cx| menu_bar::about(window, cx)));
         let Some(tab) = self.front() else { return whole };
@@ -331,6 +349,15 @@ impl Shell {
                     cx.listener(|shell, Export(what, way), window, cx| shell.export(*what, *way, window, cx)),
                 )
             })
+    }
+
+    /// Closes the Preferences, and gives the focus back to `before`, which had it until they opened.
+    fn close_preferences(&mut self, before: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences = None;
+        // It may be gone, such as a menu that was open, and with it all shortcuts.
+        let before = before.filter(|focus| focus.is_rendered(window));
+        before.unwrap_or_else(|| self.first_focus(cx)).focus(window, cx);
+        cx.notify();
     }
 
     /// Does something with the diagram list of the file in front.
@@ -467,7 +494,6 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
             .text_color(theme.foreground)
-            .on_action(cx.listener(|shell, _: &export_menu::ShowExportMenu, _, cx| shell.show_export_menu(cx)))
             .on_action(cx.listener(|shell, _: &canvas::ClosePicker, window, cx| {
                 let canvas = shell.front().map(|tab| tab.canvas.clone());
                 if !canvas.is_some_and(|canvas| canvas.update(cx, |canvas, cx| canvas.cancel_picker(window, cx))) {
@@ -492,6 +518,9 @@ impl Render for Shell {
         let end = if self.front.is_some() { free_area(window, cx).right() } else { window_width - EDGE };
         let notifications =
             div().absolute().right(px(window_width - end)).bottom(px(BOTTOM)).child(self.notifications.clone());
+        // Above everything, also above a menu that was open before it.
+        let preferences = self.preferences.clone();
+        let preferences = preferences.map(|dialog| deferred(dialog).with_priority(POPUP_PRIORITY + 1));
         let Some(tab) = self.front() else {
             let nothing_open = self.nothing_open(window, cx);
             return whole
@@ -499,7 +528,8 @@ impl Render for Shell {
                 .child(nothing_open)
                 .child(self.menu_bar.clone())
                 .child(top)
-                .child(notifications);
+                .child(notifications)
+                .children(preferences);
         };
         whole
             .child(tab.canvas.clone())
@@ -511,6 +541,7 @@ impl Render for Shell {
             .child(self.code_panel(tab, window, cx))
             .child(self.code_edge(window, cx))
             .child(notifications)
+            .children(preferences)
     }
 }
 
