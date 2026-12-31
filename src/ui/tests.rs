@@ -1188,6 +1188,103 @@ async fn each_diagram_keeps_its_history(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(drawn(&shell, 0, cx), ["users", "teams", "members"]));
 }
 
+/// Selects a part of the first diagram's code by its text, and gives the code the focus.
+fn select(text: &str, window: AnyWindowHandle, shell: &Entity<Shell>, cx: &mut TestAppContext) {
+    step(window, cx, |window, cx| {
+        let editor = editor(shell, 0, cx);
+        let start = editor.read(cx).value().find(text).unwrap();
+        code_editor::jump(&editor, start, window, cx);
+        editor.update(cx, |state, cx| state.set_selected_range(start..start + text.len(), cx));
+    });
+}
+
+/// The selected part of the first diagram's code.
+fn selected(shell: &Entity<Shell>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let state = editor(shell, 0, cx).read(cx);
+        state.value()[state.selected_range()].into()
+    })
+}
+
+#[gpui_kit::test]
+async fn lines_are_commented_out(cx: &mut TestAppContext) {
+    let before = "users {\n    id uuid pk\n\n    email text\n}\nteams {}\n";
+    let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+    let entities = |cx: &mut TestAppContext| cx.update(|cx| drawn(&shell, 0, cx));
+
+    // Without a selection, it is the line with the cursor.
+    step(window, cx, |window, cx| {
+        code_editor::jump(&editor(&shell, 0, cx), before.find("ams {}").unwrap(), window, cx);
+    });
+    press(keys!("/"), window, cx);
+    assert_eq!(code(&shell, cx), before.replace("teams {}", "// teams {}"));
+    assert_eq!(entities(cx), ["users"]);
+    press(keys!("/"), window, cx);
+    assert_eq!(code(&shell, cx), before);
+    assert_eq!(entities(cx), ["users", "teams"]);
+
+    // Lines that are selected in part count as a whole, and blank ones stay blank.
+    select("uuid pk\n\n    em", window, &shell, cx);
+    press(keys!("/"), window, cx);
+    let commented = "users {\n    // id uuid pk\n\n    // email text\n}\nteams {}\n";
+    assert_eq!(code(&shell, cx), commented);
+    assert_eq!(selected(&shell, cx), "uuid pk\n\n    // em");
+    press(keys!("z"), window, cx);
+    assert_eq!(code(&shell, cx), before, "one step takes it back");
+    press(keys!("shift-z"), window, cx);
+    assert_eq!(code(&shell, cx), commented);
+    press(keys!("/"), window, cx);
+    assert_eq!(code(&shell, cx), before);
+}
+
+#[gpui_kit::test]
+async fn lines_move_and_are_duplicated(cx: &mut TestAppContext) {
+    let before = "users {}\nteams {}\nplans {}\nroles {}";
+    let (window, shell) = open_file(with_code(before), Settings::default(), cx).await;
+    // What is selected in part goes along as a whole line, and stays selected.
+    let part = "ams {}\npla";
+    for (key, expected) in [
+        ("alt-up", "teams {}\nplans {}\nusers {}\nroles {}"),
+        ("alt-down", "users {}\nroles {}\nteams {}\nplans {}"),
+        ("alt-shift-up", "users {}\nteams {}\nplans {}\nteams {}\nplans {}\nroles {}"),
+        ("alt-shift-down", "users {}\nteams {}\nplans {}\nteams {}\nplans {}\nroles {}"),
+    ] {
+        select(part, window, &shell, cx);
+        press(key, window, cx);
+        assert_eq!(code(&shell, cx), expected, "{key}");
+        assert_eq!(selected(&shell, cx), part, "{key}");
+        // The copy is what is selected, so the same key goes on in the same direction.
+        let start = cx.update(|cx| editor(&shell, 0, cx).read(cx).selected_range().start);
+        let is_below = start > before.find(part).unwrap();
+        assert_eq!(is_below, key.ends_with("down"), "{key}");
+        press(keys!("z"), window, cx);
+        assert_eq!(code(&shell, cx), before, "one step takes back {key}");
+    }
+
+    // The first line goes no further up, and the last one no further down.
+    for (line, key) in [("users", "alt-up"), ("roles", "alt-down")] {
+        select(line, window, &shell, cx);
+        press(key, window, cx);
+        assert_eq!(code(&shell, cx), before);
+    }
+
+    // The diagram follows.
+    select("roles", window, &shell, cx);
+    press("alt-up", window, cx);
+    cx.update(|cx| assert_eq!(drawn(&shell, 0, cx), ["users", "teams", "roles", "plans"]));
+}
+
+/// On the canvas, there are no lines.
+#[gpui_kit::test]
+async fn shortcuts_for_lines_need_the_code(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    assert!(focused("canvas", window, cx));
+    for key in [keys!("/"), "alt-up", "alt-down", "alt-shift-up", "alt-shift-down"] {
+        press(key, window, cx);
+        assert_eq!(code(&shell, cx), TEAMS, "{key}");
+    }
+}
+
 #[gpui_kit::test]
 async fn enter_accepts_a_suggestion(cx: &mut TestAppContext) {
     let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;

@@ -29,8 +29,9 @@ use crate::{
     theme::Palette,
 };
 
-/// The name under which the kit asks for a highlighter.
-const LANGUAGE: &str = "erd";
+/// The language of the code, as far as the kit knows. It only comments lines out in languages that it has
+/// in a list, and this one has the same comments as ours. Everything else comes from `Highlighter`.
+const LANGUAGE: &str = "rust";
 
 /// The kit's key context for editors.
 pub const CONTEXT: &str = "Input && mode == editor";

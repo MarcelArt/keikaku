@@ -40,7 +40,7 @@ use std::{
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::{
     ActiveTheme as _,
-    input::{Redo, ShowCompletions, Undo},
+    input::{CopyLineDown, CopyLineUp, MoveLineDown, MoveLineUp, Redo, ShowCompletions, ToggleComments, Undo},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -131,7 +131,7 @@ pub fn init(folder: PathBuf, cx: &mut App) {
     cx.set_global(config);
     question::init(cx);
     preferences::init(cx);
-    let on_canvas = Some(canvas::CONTEXT);
+    let (on_canvas, in_code) = (Some(canvas::CONTEXT), Some(code_editor::CONTEXT));
     if !cfg!(target_os = "macos") {
         // Before the others, because the menu bar shows the shortcut that was bound last.
         cx.bind_keys([KeyBinding::new("ctrl-y", Redo, on_canvas)]);
@@ -172,7 +172,14 @@ pub fn init(folder: PathBuf, cx: &mut App) {
             Some(diagram_list::BUTTON),
         ),
         // Not with `keys!`, because Cmd+Space belongs to macOS.
-        KeyBinding::new("ctrl-space", ShowCompletions, Some(code_editor::CONTEXT)),
+        KeyBinding::new("ctrl-space", ShowCompletions, in_code),
+        // For the lines that are selected, or the one with the cursor.
+        KeyBinding::new(keys!("/"), ToggleComments, in_code),
+        KeyBinding::new("alt-up", MoveLineUp, in_code),
+        KeyBinding::new("alt-down", MoveLineDown, in_code),
+        // On Linux, the kit has these for more cursors. What is bound last comes first.
+        KeyBinding::new("alt-shift-up", CopyLineUp, in_code),
+        KeyBinding::new("alt-shift-down", CopyLineDown, in_code),
     ]);
 }
 
