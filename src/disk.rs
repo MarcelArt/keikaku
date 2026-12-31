@@ -164,7 +164,7 @@ pub fn file_name(name: &str) -> String {
 mod tests {
     use std::{fs, path::Path};
 
-    use super::{Outside, file_name, from_url, load, look_again, same_file, save};
+    use super::{Outside, file_name, load, look_again, save};
     use crate::kei;
 
     const EXAMPLE: &str = include_str!("../assets/samples/example.kei");
@@ -269,6 +269,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn understands_the_urls_of_macos() {
+        use super::from_url;
+
         assert_eq!(from_url("file:///plans/my%20plan%20%C3%A9.kei").unwrap(), Path::new("/plans/my plan é.kei"));
         assert_eq!(from_url("https://example.com/plan.kei"), None);
         assert_eq!(from_url("plan.kei"), None);
@@ -311,6 +313,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn keeps_symbolic_links() {
+        use super::same_file;
+
         let [folder, elsewhere] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let (link, path) = (folder.path().join("link.kei"), elsewhere.path().join("plan.kei"));
         fs::write(&path, "keikaku 1\n").unwrap();

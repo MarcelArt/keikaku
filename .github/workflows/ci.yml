@@ -1,9 +1,6 @@
-# Checks every push and pull request on all three systems.
 name: CI
 
 on:
-  push:
-    branches: ["**"]
   pull_request:
 
 permissions:
