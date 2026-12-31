@@ -25,6 +25,12 @@ const TYPES: [&str; 10] =
     ["uuid", "string", "text", "int", "bigint", "decimal", "boolean", "date", "timestamp", "json"];
 const NOTES: [&str; 4] = ["pk", "fk", "unique", "not null"];
 
+/// The names of all settings that have an effect. Some are there twice.
+#[cfg(test)]
+pub fn settings() -> impl Iterator<Item = &'static str> {
+    DIAGRAM_SETTINGS.into_iter().chain(ENTITY_SETTINGS).chain(RELATIONSHIP_SETTINGS)
+}
+
 /// The names of all icons that a diagram can show.
 static ICONS: LazyLock<Vec<String>> = LazyLock::new(|| {
     let paths = AllAssets.list("icons/").unwrap_or_default();

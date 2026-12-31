@@ -27,7 +27,18 @@ use crate::{
 // everywhere, also in the code.
 gpui_kit::actions!(
     menu_bar,
-    [AddDiagram, DeleteDiagram, ResetLayout, MoveCodePanel, ClearRecent, ShowPreferences, ReportProblem, About]
+    [
+        AddDiagram,
+        DeleteDiagram,
+        ResetLayout,
+        MoveCodePanel,
+        ClearRecent,
+        ShowPreferences,
+        ToggleCheatSheet,
+        CloseCheatSheet,
+        ReportProblem,
+        About
+    ]
 );
 
 /// Opens one of the recent files.
@@ -110,7 +121,11 @@ impl Shown {
             line(),
             MenuItem::action("Reset layout", ResetLayout),
         ];
-        let mut help = vec![MenuItem::action("Report a problem", ReportProblem)];
+        let mut help = vec![
+            MenuItem::action("Cheat sheet", ToggleCheatSheet),
+            line(),
+            MenuItem::action("Report a problem", ReportProblem),
+        ];
 
         let (about, quit) = (MenuItem::action("About Keikaku", About), MenuItem::action("Quit", Quit));
         let preferences = MenuItem::action("Preferences", ShowPreferences);
@@ -289,7 +304,7 @@ mod tests {
 
     #[test]
     fn the_strip_has_every_command() {
-        let help = &["Report a problem", "About Keikaku"];
+        let help = &["Cheat sheet", "–", "Report a problem", "About Keikaku"];
         let menus: [(&str, &[&str]); 5] =
             [("File", &FILE), ("Edit", &EDIT), ("View", &VIEW), ("Diagram", &DIAGRAM), ("Help", help)];
         assert_menus(false, &menus);
@@ -304,7 +319,7 @@ mod tests {
             ("Edit", &EDIT),
             ("View", &VIEW),
             ("Diagram", &DIAGRAM),
-            ("Help", &["Report a problem"]),
+            ("Help", &["Cheat sheet", "–", "Report a problem"]),
         ];
         assert_menus(true, &menus);
     }

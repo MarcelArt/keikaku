@@ -1,5 +1,6 @@
 //! Entity relationship diagrams: what a diagram's code says, without how it looks.
 
+pub mod cheat_sheet;
 pub mod complete;
 pub mod edit;
 mod parse;

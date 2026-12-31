@@ -13,8 +13,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, HighlightStyle, Hsla, SharedString, Task, WeakEntity, Window, div, px,
-    relative,
+    AnyElement, App, Context, Entity, Focusable as _, HighlightStyle, Hsla, SharedString, StyledText, Task, WeakEntity,
+    Window, div, px, relative,
 };
 use lsp_types::{CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit};
 
@@ -128,10 +128,19 @@ pub fn line(editor: &Entity<EditorState>, offset: usize, cx: &App) -> usize {
     editor.read(cx).text().offset_to_position(offset).line as usize
 }
 
-/// What the code panel contains: `editor`, and below it the first of the mistakes in its code.
+/// `code` in the colours that it has in the editor.
+pub fn coloured(code: &'static str, cx: &App) -> StyledText {
+    let mut highlighter = Highlighter::default();
+    highlighter.read(code, &cx.global::<Look>().palette);
+    StyledText::new(code).with_highlights(highlighter.styles(&(0..code.len()), &*cx.theme().highlight_theme))
+}
+
+/// What the code panel contains: `editor`, and below it the first of the mistakes in its code, with
+/// `button` at the end of that row.
 pub fn content(
     editor: &Entity<EditorState>,
     problem: Option<Problem>,
+    button: AnyElement,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -150,11 +159,24 @@ pub fn content(
         .flex()
         // Upside down, so that the Tab key reaches the mistake first. In the code, it indents.
         .flex_col_reverse()
-        .child(first_problem(editor, problem, window, cx))
+        .child(
+            div()
+                .flex_none()
+                .h(px(36.))
+                .px(px(4.))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(2.))
+                .child(first_problem(editor, problem, window, cx))
+                .child(button),
+        )
         .child(div().flex_1().min_h_0().mt(px(TOP)).mr(px(-RIGHT)).child(code))
 }
 
-/// The row at the bottom of the code panel. A click jumps to the problem.
+/// What the row at the bottom of the code panel says. A click jumps to the problem.
 fn first_problem(
     editor: &Entity<EditorState>,
     problem: Option<Problem>,
@@ -163,13 +185,12 @@ fn first_problem(
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (muted, red) = (theme.muted_foreground, theme.danger);
-    let row = div().flex_none().h(px(36.)).border_t_1().border_color(theme.border).flex().items_center();
     let Some(Problem { span, message }) = problem else {
-        return row.px(px(15.)).text_color(muted).child("No problems");
+        return div().px(px(11.)).text_color(muted).child("No problems").into_any_element();
     };
     let text = SharedString::from(format!("Line {}: {message}", line(editor, span.start, cx) + 1));
     let editor = editor.clone();
-    let button = button("problem", window, cx)
+    button("problem", window, cx)
         .h(px(30.))
         .min_w_0()
         .px(px(11.))
@@ -177,8 +198,8 @@ fn first_problem(
         .accessibility_label(text.clone())
         .child(Icon::new(IconName::CircleAlert).size(px(14.)).flex_none().text_color(red))
         .child(div().min_w_0().truncate().child(text))
-        .on_click(move |_, window, cx| jump(&editor, span.start, window, cx));
-    row.px(px(4.)).child(button)
+        .on_click(move |_, window, cx| jump(&editor, span.start, window, cx))
+        .into_any_element()
 }
 
 /// Fills the line of the selected entity.

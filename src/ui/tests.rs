@@ -15,10 +15,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _, Global, HighlightStyle,
-    Hsla, InputEvent as _, KeyBinding, Modifiers, MouseButton, PinchEvent, Pixels, Point, Role, ScaledPixels,
-    ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, WindowAppearance, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Background, Bounds, ClipboardItem, Context, ElementId, Entity,
+    Focusable as _, Global, HighlightStyle, Hsla, InputEvent as _, KeyBinding, Modifiers, MouseButton, PinchEvent,
+    Pixels, Point, Role, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext,
+    Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
 };
 use resvg::{
     tiny_skia::Pixmap,
@@ -36,7 +36,7 @@ use super::{
     open_file::{DiagramId, OpenDiagram, OpenFile},
 };
 use crate::{
-    colour::{Hex, NamedColour},
+    colour::{Colour, Hex, NamedColour},
     kei::{self, KeiFile},
     scene::Shape,
     settings::{Settings, Side},
@@ -587,6 +587,7 @@ async fn menu_works_without_a_mouse(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
+    const BELOW_THE_CODE: [&str; 2] = ["problem", "open-cheat-sheet"];
     let (window, shell) = open_file(with_code("users {}\n???\n"), Settings::default(), cx).await;
     cx.update_window(window, |_, window, cx| {
         let editor = editor(&shell, 0, cx);
@@ -598,7 +599,8 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
         });
         let files = [tab, close, "new".into(), "theme".into(), "mode".into(), "export".into()];
         let dock = [("diagram", 0u64).into(), "add-diagram".into(), "zoom-out".into(), "actual-size".into()];
-        for button in files.into_iter().chain(dock).chain(["zoom-in".into(), "problem".into()]) {
+        let files_and_dock = files.into_iter().chain(dock).chain(["zoom-in".into()]).collect::<Vec<_>>();
+        for button in files_and_dock.iter().cloned().chain(BELOW_THE_CODE.map(ElementId::from)) {
             window.press("tab", cx);
             assert_eq!(window.find(button.clone()).focused(), Some(true), "{button}");
         }
@@ -608,8 +610,28 @@ async fn the_tab_key_reaches_everything(cx: &mut TestAppContext) {
         assert_eq!(file(&shell, cx).diagrams[0].code(cx), "    users {}\n???\n");
         window.press("shift-tab", cx);
         assert_eq!(file(&shell, cx).diagrams[0].code(cx), "users {}\n???\n");
+
+        // Again from the start, up to the end of the dock.
+        shell.read(cx).front().unwrap().canvas.focus_handle(cx).focus(window, cx);
+        (0..TITLES + files_and_dock.len()).for_each(|_| window.press("tab", cx));
+        assert_eq!(window.find("zoom-in").focused(), Some(true));
     })
     .unwrap();
+    press("f1", window, cx);
+    step(window, cx, |window, cx| {
+        // The cheat sheet comes before the code panel, although it is painted after it.
+        let sheet = [ElementId::from("close-cheat-sheet")].into_iter().chain((0..EXAMPLES).map(example));
+        for button in sheet.chain(BELOW_THE_CODE.map(ElementId::from)) {
+            window.press("tab", cx);
+            assert_eq!(window.find(button.clone()).focused(), Some(true), "{button}");
+        }
+        // The last example came into view, with the 3 px of its outline.
+        window.render_frame(cx);
+        let (last, topics) = (window.find(example(EXAMPLES - 1)).bounds(), window.find("topics").bounds());
+        assert!(last.bottom() + px(3.) <= topics.bottom(), "{last:?} in {topics:?}");
+        window.press("tab", cx);
+        assert!(editor(&shell, 0, cx).read(cx).focus_handle(cx).is_focused(window));
+    });
 }
 
 /// A point where the example has nothing but the canvas, as long as the camera has not moved.
@@ -1478,24 +1500,31 @@ async fn the_drawing_moves_along(cx: &mut TestAppContext) {
     move_code(window, cx);
     all_in_view(cx);
 
+    scroll_a_bit(window, &shell, cx);
+    let before = in_the_middle(window, &shell, cx);
+    move_code(window, cx);
+    let after = in_the_middle(window, &shell, cx);
+    assert_close(after.0, before.0);
+    assert_eq!(after.1, before.1);
+}
+
+/// Scrolls the canvas, so that it no longer shows everything by itself.
+fn scroll_a_bit(window: AnyWindowHandle, shell: &Entity<Shell>, cx: &mut TestAppContext) {
     step(window, cx, |window, cx| {
         let position = free_area(window, cx).center().map(px);
         let delta = ScrollDelta::Pixels(point(px(-70.), px(40.)));
-        let before = file(&shell, cx).camera;
+        let before = file(shell, cx).camera;
         window.dispatch_event(ScrollEvent { position, delta, ..Default::default() }.to_platform_input(), cx);
-        assert_eq!(file(&shell, cx).camera.pan, before.pan + point(-70., 40.));
+        assert_eq!(file(shell, cx).camera.pan, before.pan + point(-70., 40.));
     });
-    let in_the_middle = |cx: &mut TestAppContext| {
-        step(window, cx, |window, cx| {
-            let camera = file(&shell, cx).camera;
-            (camera.to_canvas(free_area(window, cx).center()), camera.zoom)
-        })
-    };
-    let before = in_the_middle(cx);
-    move_code(window, cx);
-    let after = in_the_middle(cx);
-    assert_close(after.0, before.0);
-    assert_eq!(after.1, before.1);
+}
+
+/// The point of the canvas in the middle of the free area, and the zoom.
+fn in_the_middle(window: AnyWindowHandle, shell: &Entity<Shell>, cx: &mut TestAppContext) -> (Point<f32>, f32) {
+    step(window, cx, |window, cx| {
+        let camera = file(shell, cx).camera;
+        (camera.to_canvas(free_area(window, cx).center()), camera.zoom)
+    })
 }
 
 #[gpui_kit::test]
@@ -1553,6 +1582,324 @@ async fn notifications_stand_beside_the_code(cx: &mut TestAppContext) {
     press(keys!("w"), window, cx);
     assert_eq!(tabs(&shell, cx), [""; 0]);
     assert_eq!(place(cx).0, 1200. - 12.);
+}
+
+/// How many examples the cheat sheet has.
+const EXAMPLES: usize = 16;
+
+/// The id of an example in the cheat sheet, counted over all topics.
+fn example(number: usize) -> ElementId {
+    ("example", number).into()
+}
+
+fn on_side(code_side: Side) -> Settings {
+    Settings { code_side, ..Settings::default() }
+}
+
+fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+async fn the_cheat_sheet_stands_beside_the_code(cx: &mut TestAppContext) {
+    const PANELS: [&str; 5] = ["files", "menus", "code", "diagram-list", "zoom"];
+    for side in Side::ALL {
+        let (window, shell) = open_with(on_side(side), cx).await;
+        let places = |cx: &mut TestAppContext| {
+            step(window, cx, |window, cx| {
+                assert_all_in_view(file(&shell, cx), window, cx);
+                (PANELS.map(|id| window.find(id).bounds()), free_area(window, cx), file(&shell, cx).camera)
+            })
+        };
+        let at_first = places(cx);
+        assert!(!shows("cheat-sheet", window, cx), "it is closed at every start");
+
+        press("f1", window, cx);
+        let ([files, menus, code, list, zoom], free, _) = places(cx);
+        assert_eq!([files, menus, code], at_first.0[..3]);
+        let sheet = step(window, cx, |window, _| window.find("cheat-sheet").bounds());
+        assert_eq!((sheet.size.width, sheet.top(), sheet.bottom()), (px(340.), code.top(), code.bottom()));
+        let sheet = sheet.map(Pixels::as_f32);
+        let (beside_the_code, beside_the_sheet, other_side) = match side {
+            Side::Left => (sheet.left() - code.right().as_f32(), free.left() - sheet.right(), 1200. - free.right()),
+            Side::Right => (code.left().as_f32() - sheet.right(), sheet.left() - free.right(), free.left()),
+        };
+        assert_eq!([beside_the_code, beside_the_sheet, other_side], [12.; 3], "{side:?}");
+        assert!(((list.left() + zoom.right()).as_f32() / 2. - free.center().x).abs() <= 1.);
+
+        press("f1", window, cx);
+        assert!(!shows("cheat-sheet", window, cx));
+        assert_eq!(places(cx), at_first);
+    }
+}
+
+#[gpui_kit::test]
+async fn the_drawing_moves_over(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    scroll_a_bit(window, &shell, cx);
+    let before = in_the_middle(window, &shell, cx);
+    let free = |cx: &mut TestAppContext| step(window, cx, |window, cx| free_area(window, cx));
+    let at_first = free(cx);
+    for moves in [true, false] {
+        press("f1", window, cx);
+        assert_eq!(free(cx) != at_first, moves);
+        let after = in_the_middle(window, &shell, cx);
+        assert_close(after.0, before.0);
+        assert_eq!(after.1, before.1);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_narrow_window_keeps_the_dock_free(cx: &mut TestAppContext) {
+    for side in Side::ALL {
+        let (window, shell) = open_with(on_side(side), cx).await;
+        for (width, makes_room) in [(1120., true), (1119., false), (1100., false), (1000., false), (800., false)] {
+            cx.simulate_window_resize(window, size(px(width), px(800.)));
+            let free = |cx: &mut TestAppContext| step(window, cx, |window, cx| free_area(window, cx));
+            let without = free(cx);
+            press("f1", window, cx);
+            assert_eq!(free(cx) != without, makes_room, "{width}");
+            step(window, cx, |window, cx| {
+                let [sheet, code, list] = ["cheat-sheet", "code", "diagram-list"].map(|id| window.find(id).bounds());
+                assert_eq!(sheet.bottom(), if makes_room { code.bottom() } else { px(800. - 58.) });
+                assert!(makes_room || sheet.bottom() < list.top());
+                assert_eq!(sheet.size.width, px(340.));
+                assert!(!sheet.intersects(&code));
+                assert_all_in_view(file(&shell, cx), window, cx);
+            });
+            press("f1", window, cx);
+            assert_eq!(free(cx), without);
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn without_room_the_sheet_lies_on_the_code(cx: &mut TestAppContext) {
+    for side in Side::ALL {
+        let (window, _) = open_with(Settings { code_width: 720., ..on_side(side) }, cx).await;
+        cx.simulate_window_resize(window, size(px(1000.), px(800.)));
+        press("f1", window, cx);
+        step(window, cx, |window, cx| {
+            let [sheet, code] = ["cheat-sheet", "code"].map(|id| window.find(id).bounds());
+            assert!(sheet.left() >= px(12.) && sheet.right() <= px(1000. - 12.));
+            let both = sheet.intersect(&code);
+            assert_eq!((sheet.size.width, both.size.width), (px(340.), px(84.)));
+            // What is clicked where they overlap is an example, and not the code.
+            let example = window.find(example(0)).bounds().intersect(&both);
+            assert!(example.size.width > px(50.));
+            click(example.center(), window, cx);
+        });
+        assert!(clipboard(cx).is_some_and(|text| text.starts_with("users {")), "{side:?}");
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    }
+}
+
+#[gpui_kit::test]
+async fn an_example_is_copied(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    press("f1", window, cx);
+    // Which of the first three examples say that they were copied.
+    let copied = |cx: &mut TestAppContext| {
+        step(window, cx, |window, _| {
+            [0, 1, 2].map(|number| {
+                let example = window.within(example(number));
+                let icons = ["check", "copy"].map(|icon| example.try_find(icon).is_some());
+                assert_ne!(icons[0], icons[1]);
+                icons[0]
+            })
+        })
+    };
+    assert_eq!(copied(cx), [false; 3]);
+    step(window, cx, |window, cx| window.click(example(0), cx));
+    let entity = "users {\n    id uuid pk\n    email text unique\n    team_id uuid fk\n}";
+    assert_eq!(clipboard(cx).as_deref(), Some(entity));
+    step(window, cx, |window, _| {
+        assert_eq!(window.find(example(0)).label(), Some(format!("Copy {entity}").as_str()));
+    });
+    assert_eq!(copied(cx), [true, false, false]);
+
+    // Another one says so instead, and for as long.
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    step(window, cx, |window, cx| window.click(example(2), cx));
+    assert_eq!(clipboard(cx).as_deref(), Some("orders > customers"));
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    assert_eq!(copied(cx), [false, false, true]);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    assert_eq!(copied(cx), [false; 3]);
+}
+
+#[gpui_kit::test]
+async fn typing_goes_on_beside_the_sheet(cx: &mut TestAppContext) {
+    let (window, shell) = open_file(with_code("users {}\nteams {}\n"), Settings::default(), cx).await;
+    press("f1", window, cx);
+    type_and_wait("te", window, &shell, cx);
+    // A press on the sheet itself does not take the focus.
+    step(window, cx, |window, cx| {
+        let sheet = window.find("cheat-sheet").bounds();
+        click(sheet.origin + point(px(60.), px(20.)), window, cx);
+        window.input("a", cx);
+    });
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), ["teams"]));
+    press_and_wait("escape", window, cx);
+    cx.update(|cx| assert_eq!(suggested(&shell, cx), [""; 0]));
+    assert!(shows("cheat-sheet", window, cx));
+    press_and_wait("escape", window, cx);
+    assert!(!shows("cheat-sheet", window, cx));
+    step(window, cx, |window, cx| window.input("m", cx));
+    assert_eq!(code(&shell, cx), "users {}\nteams {}\nteam");
+}
+
+#[gpui_kit::test]
+async fn escape_closes_the_sheet_last(cx: &mut TestAppContext) {
+    let (window, shell) = open_teams(cx).await;
+    press("f1", window, cx);
+    pick(0, window, &shell, cx);
+    press("escape", window, cx);
+    assert!(!shows("colour-picker", window, cx) && shows("cheat-sheet", window, cx));
+    // A drag that is cancelled leaves it open too.
+    let before = positions(&shell, 0, cx);
+    let at = step(window, cx, |window, cx| {
+        let at = entity_at(file(&shell, cx), 0, 0);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_move(at + point(px(40.), px(0.)), Some(MouseButton::Left), cx);
+        at
+    });
+    assert_ne!(positions(&shell, 0, cx), before);
+    press("escape", window, cx);
+    step(window, cx, |window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    assert_eq!(positions(&shell, 0, cx), before);
+    assert!(shows("cheat-sheet", window, cx));
+    press("escape", window, cx);
+    assert!(!shows("cheat-sheet", window, cx));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn three_ways_to_the_cheat_sheet(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    let menu = |cx: &mut TestAppContext| use_row(4, 0, window, cx);
+    let button = |cx: &mut TestAppContext| click_on("open-cheat-sheet", window, cx);
+    let key = |cx: &mut TestAppContext| press("f1", window, cx);
+    for way in [&menu as &dyn Fn(&mut TestAppContext), &button, &key] {
+        for open in [true, false] {
+            way(cx);
+            assert_eq!(shows("cheat-sheet", window, cx), open);
+        }
+        // What had the focus in the sheet is gone afterwards, but the shortcuts still work.
+        way(cx);
+        step(window, cx, |window, cx| window.click(example(1), cx));
+        way(cx);
+        assert!(!shows("cheat-sheet", window, cx));
+        press("f1", window, cx);
+        click_on("close-cheat-sheet", window, cx);
+        assert!(!shows("cheat-sheet", window, cx) && focused("canvas", window, cx));
+    }
+}
+
+#[gpui_kit::test]
+async fn the_sheet_opens_where_it_was(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    press("f1", window, cx);
+    let last = |cx: &mut TestAppContext| {
+        step(window, cx, |window, _| {
+            let (last, topics) = (window.find(example(EXAMPLES - 1)).bounds(), window.find("topics").bounds());
+            (last, last.bottom() <= topics.bottom())
+        })
+    };
+    assert!(!last(cx).1);
+    step(window, cx, |window, cx| window.scroll("topics", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx));
+    let scrolled = last(cx);
+    assert!(scrolled.1);
+    press("f1", window, cx);
+    press("f1", window, cx);
+    assert_eq!(last(cx), scrolled);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn without_a_file_there_is_no_sheet(cx: &mut TestAppContext) {
+    let (window, shell) = open(cx).await;
+    press("f1", window, cx);
+    press(keys!("w"), window, cx);
+    assert_eq!(tabs(&shell, cx), [""; 0]);
+    let nothing = |cx: &mut TestAppContext| {
+        assert!(!shows("cheat-sheet", window, cx));
+        assert_eq!(menu_rows(4, window, cx)[0], "(Cheat sheet)");
+        press("escape", window, cx);
+    };
+    nothing(cx);
+    press("f1", window, cx);
+    nothing(cx);
+    // It is still open for the next file.
+    press(keys!("n"), window, cx);
+    assert!(shows("cheat-sheet", window, cx));
+}
+
+#[gpui_kit::test]
+async fn the_cheat_sheet_matches_the_spec(cx: &mut TestAppContext) {
+    let (window, _) = open_with(Settings { mode: Mode::Light, ..Settings::default() }, cx).await;
+    let button = step(window, cx, |window, _| {
+        let (button, code) = (window.find("open-cheat-sheet"), window.find("code").bounds());
+        assert_eq!(button.label(), Some("Cheat sheet"));
+        let button = button.bounds();
+        // 4 px, and a border of 1 px.
+        assert_eq!((code.right() - button.right(), button.size.height), (px(5.), px(30.)));
+        button
+    });
+    press("f1", window, cx);
+    step(window, cx, |window, cx| {
+        let [sheet, close, topics] = ["cheat-sheet", "close-cheat-sheet", "topics"].map(|id| window.find(id).bounds());
+        assert_eq!((sheet.right() - close.right(), close.size.height), (px(5.), px(30.)));
+        assert_eq!((topics.top() - sheet.top(), topics.size.width), (px(41.), px(338.)));
+
+        let examples = (0..EXAMPLES).map(|number| window.find(example(number)).bounds()).collect::<Vec<_>>();
+        for (number, bounds) in examples.iter().enumerate() {
+            assert_eq!((bounds.left() - sheet.left(), bounds.size.width), (px(13.), px(314.)));
+            let lines = match number {
+                0 => 5.,
+                1 => 3.,
+                _ => 1.,
+            };
+            assert_eq!(bounds.size.height, px(lines * 19. + 14.), "{number} fits on its lines");
+        }
+        let icon = window.within(example(0)).find("copy").bounds();
+        assert_eq!((icon.size, examples[0].right() - icon.right()), (size(px(14.), px(14.)), px(10.)));
+        assert!((icon.center().y - examples[0].top() - px(7. + 9.5)).abs() <= px(0.5));
+
+        let names = NamedColour::ALL.map(|colour| window.find(colour.name()).bounds());
+        for (place, name) in names.iter().enumerate() {
+            assert_eq!((name.left(), name.top()), (names[place % 3].left(), names[place / 3 * 3].top()));
+        }
+        assert_eq!((names[0].left(), names[0].top()), (examples[8].left(), examples[8].bottom() + px(11.)));
+        assert!(names[2].right() <= examples[8].right() && names[8].bottom() < examples[9].top());
+
+        let palette = &cx.global::<Look>().palette;
+        let soft = palette.panel.mix(palette.text, 0.07);
+        for (bounds, colour) in [(sheet, palette.panel), (examples[0], soft), (button, soft)] {
+            assert!(painted(window).contains(&(bounds, hsla(colour).into())), "{bounds:?} {colour:?}");
+        }
+    });
+
+    // The dots of the named colours are only painted once they are in view.
+    step(window, cx, |window, cx| window.scroll("topics", ScrollDelta::Pixels(point(px(0.), px(-400.))), cx));
+    step(window, cx, |window, cx| {
+        let palette = &cx.global::<Look>().palette;
+        for colour in NamedColour::ALL {
+            let name = window.find(colour.name()).bounds();
+            let is_dot = |(bounds, _): &&(Bounds<Pixels>, Background)| {
+                bounds.size == size(px(12.), px(12.)) && bounds.left() == name.left() && name.contains(&bounds.center())
+            };
+            let expected = hsla(palette.resolve(Colour::Named(colour)));
+            assert_eq!(painted(window).iter().find(is_dot).map(|(_, fill)| *fill), Some(expected.into()), "{colour:?}");
+        }
+    });
+}
+
+/// Every area that is filled, and with what.
+fn painted(window: &Window) -> Vec<(Bounds<Pixels>, Background)> {
+    let scale = window.scale_factor();
+    let quads = window.painted_quads().into_iter();
+    quads.map(|quad| (quad.bounds.map(|length| px(length.as_f32() / scale)), quad.background)).collect()
 }
 
 #[gpui_kit::test]
@@ -4689,7 +5036,7 @@ async fn nothing_happens_behind_the_preferences(cx: &mut TestAppContext) {
         press("down", window, cx);
         assert_eq!(tabs(&shell, cx), ["[test*]"], "{keys}");
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt(), "{keys}");
-        let menus = ["popup-menu", "export-rows", "diagram-name"];
+        let menus = ["popup-menu", "export-rows", "diagram-name", "cheat-sheet"];
         assert!(menus.into_iter().all(|id| !shows(id, window, cx)), "{keys}");
     }
     // Neither does the mouse reach anything.
@@ -5122,10 +5469,10 @@ async fn the_mode_is_chosen_from_the_menu_bar(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_help_menu_reports_and_tells(cx: &mut TestAppContext) {
     let (window, _) = open(cx).await;
-    use_row(4, 0, window, cx);
+    use_row(4, 2, window, cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/MarcelArt/keikaku/issues/new"));
     cx.update(super::question::init);
-    use_row(4, 1, window, cx);
+    use_row(4, 3, window, cx);
     step(window, cx, |window, cx| {
         let (question, close) = (window.find("question"), window.find("Close"));
         assert_eq!(question.label(), Some(concat!("Keikaku ", env!("CARGO_PKG_VERSION"))));

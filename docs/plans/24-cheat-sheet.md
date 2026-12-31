@@ -1,6 +1,6 @@
 # 24 · Cheat sheet
 
-**Status:** Open
+**Status:** Done (2026-12-31)
 
 [Back to the index](00-README.md) · Needs: [22](22-code-panel-side.md) · Used by: nothing yet
 
@@ -149,7 +149,9 @@ if config.cheat_sheet && let (sheet, true) = sheet_span(window, cx) {
 - The sheet goes from `CODE_TOP` to `EDGE` above the window's bottom, like the code panel. If it covers the drawing, it ends at `BOTTOM` instead, so that it never covers the dock.
 - `Shell::toggle_cheat_sheet` goes through `change_panels`, so the drawing moves over when the sheet opens and back when it closes. Because of `free_area`, the dock, the notifications, the colour picker and "Show all" follow without extra work.
 - The window can become narrower while the sheet is open. `free_area` then jumps by the sheet's width. A canvas that shows everything fits itself again, as for every new size. Any other drawing stays where it is.
-- In the tree, the sheet comes after the dock and before the code panel, because the Tab key goes no further than the code.
+- The Tab key reaches the sheet after the dock and before the code panel, because it goes no further than the code.
+
+> **Changed while implementing:** in the tree, the sheet comes after the code panel. Before it, the code panel would be painted over the sheet where there are not even 340 px beside the code. The order of the Tab key comes from a tab group around the code panel instead, with the index `CODE_PANEL`. `deferred` alone would not do: GPUI collects the stops of the Tab key while it paints, so the sheet would still come after the code.
 
 ### 5. Opening and closing
 

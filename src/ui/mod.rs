@@ -12,6 +12,7 @@ mod arrange;
 mod buttons;
 mod camera;
 mod canvas;
+mod cheat_sheet;
 mod code_editor;
 mod colour_picker;
 mod diagram_list;
@@ -40,12 +41,13 @@ use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Redo, ShowCompletions, Undo},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, Global,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, Subscription,
-    TestSupportExt as _, Window, black, deferred, div, point, px,
+    Action, AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle,
+    Focusable as _, Global, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle,
+    Subscription, TestSupportExt as _, Window, black, deferred, div, point, px,
 };
 
 use crate::{
@@ -55,12 +57,13 @@ use crate::{
     watch::Watch,
 };
 use canvas::{ActualSize, Canvas, ShowAll, ZoomIn, ZoomOut};
+use cheat_sheet::CheatSheet;
 use diagram_list::{DiagramList, Rename};
 use export_menu::Export;
 use look::Look;
 use menu_bar::{
-    About, AddDiagram, ChooseMode, ClearRecent, DeleteDiagram, MenuBar, MoveCodePanel, OpenRecent, ReportProblem,
-    ResetLayout, ShowPreferences,
+    About, AddDiagram, ChooseMode, ClearRecent, CloseCheatSheet, DeleteDiagram, MenuBar, MoveCodePanel, OpenRecent,
+    ReportProblem, ResetLayout, ShowPreferences, ToggleCheatSheet,
 };
 use notification::Notifications;
 use open_file::OpenFile;
@@ -85,12 +88,23 @@ const CODE_WIDTHS: RangeInclusive<f32> = 300.0..=720.0;
 /// how much of it lies on the panel. The rest is outside, where it leaves the scrollbar alone.
 const HANDLE: f32 = 8.;
 const HANDLE_INSIDE: f32 = 2.;
+/// How wide the cheat sheet is, and how much of the window has to stay free beside it. If less would,
+/// it covers the drawing.
+const SHEET: f32 = 340.;
+const LEAST_FREE: f32 = 320.;
 
 /// Where the Tab key starts from: whatever has the focus while no button and no field has it. After it
 /// come the notifications, because they go away soon, and then everything else in the order of the
 /// tree. As the last ones there, they would come after the code, where that key indents.
 const START: isize = -2;
 const NOTIFICATIONS: isize = -1;
+/// The code panel comes last, because the Tab key goes no further than the code. In the tree, the cheat
+/// sheet comes after it, so that it lies on the code panel where there is no room beside it.
+const CODE_PANEL: isize = 1;
+
+/// The key context around everything in the window. What is bound in it comes after what the editor, the
+/// canvas and the dialogs do with the same key, while a shortcut without a context comes before them.
+const WINDOW: &str = "Shell";
 
 /// Every weight that `design/spec.md` uses.
 pub const FONTS: [&[u8]; 7] = [
@@ -108,7 +122,7 @@ pub const FONTS: [&[u8]; 7] = [
 pub fn init(folder: PathBuf, cx: &mut App) {
     cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()).expect("the fonts in the program can be read");
     let first_start = !Settings::exist(&folder);
-    let config = Config { settings: Settings::load(&folder), folder, first_start };
+    let config = Config { settings: Settings::load(&folder), folder, first_start, cheat_sheet: false };
     // It has to be there to be watched.
     if let Err(error) = fs::create_dir_all(config.themes()) {
         eprintln!("Could not create {}: {error}", config.themes().display());
@@ -147,6 +161,9 @@ pub fn init(folder: PathBuf, cx: &mut App) {
         KeyBinding::new("escape", canvas::CancelDrag, on_canvas),
         // Everywhere, for the selected diagram.
         KeyBinding::new("f2", Rename, None),
+        KeyBinding::new("f1", ToggleCheatSheet, None),
+        // Only if nothing else wants the key, such as the suggestions.
+        KeyBinding::new("escape", CloseCheatSheet, Some(WINDOW)),
         KeyBinding::new("escape", diagram_list::CancelRename, Some(diagram_list::FIELD)),
         // The key above Enter is called Delete on a Mac.
         KeyBinding::new(
@@ -165,6 +182,8 @@ struct Config {
     folder: PathBuf,
     /// Whether there were no settings when the app started.
     first_start: bool,
+    /// Whether the cheat sheet is open. It is closed at every start.
+    cheat_sheet: bool,
 }
 
 impl Global for Config {}
@@ -207,6 +226,7 @@ pub struct Shell {
     /// Follows the open files on disk. `None` unless `watch_files` is called, which tests do without.
     watch: Option<Watch>,
     menu_bar: Entity<MenuBar>,
+    cheat_sheet: Entity<CheatSheet>,
     notifications: Entity<Notifications>,
     /// Whether the Export menu is open.
     export_open: bool,
@@ -276,6 +296,7 @@ impl Shell {
         });
         let focus = cx.focus_handle().tab_index(START);
         focus.focus(window, cx);
+        let shell = cx.weak_entity();
         Self {
             tabs: Vec::new(),
             front: None,
@@ -284,6 +305,7 @@ impl Shell {
             folder: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default(),
             watch: None,
             menu_bar: cx.new(MenuBar::new),
+            cheat_sheet: cx.new(|cx| CheatSheet::new(shell, cx)),
             notifications,
             export_open: false,
             preferences: None,
@@ -320,6 +342,7 @@ impl Shell {
         let diagram = tab.file.read(cx).selected_diagram();
         let (selected, manual) = (diagram.is_some(), diagram.is_some_and(|diagram| diagram.manual.is_some()));
         let can_export = self.can_export(cx);
+        let cheat_sheet = cx.global::<Config>().cheat_sheet;
         whole
             .on_action(cx.listener(|shell, _: &tabs::Save, window, cx| shell.save_front(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::SaveAs, window, cx| shell.save_front_as(window, cx)))
@@ -332,6 +355,12 @@ impl Shell {
             .on_action(on_canvas(cx, |canvas, _: &ActualSize, window, cx| canvas.actual_size(window, cx)))
             .on_action(on_canvas(cx, |canvas, _: &ShowAll, window, cx| canvas.show_all(window, cx)))
             .on_action(command(cx, |shell, _: &AddDiagram, window, cx| shell.on_list(DiagramList::add, window, cx)))
+            .on_action(command(cx, |shell, _: &ToggleCheatSheet, window, cx| shell.toggle_cheat_sheet(window, cx)))
+            .when(cheat_sheet, |whole| {
+                whole.on_action(cx.listener(|shell, _: &CloseCheatSheet, window, cx| {
+                    shell.toggle_cheat_sheet(window, cx);
+                }))
+            })
             .when(selected, |whole| {
                 let rename = |shell: &mut Self, _: &Rename, window: &mut Window, cx: &mut Context<Self>| {
                     shell.on_list(DiagramList::rename_selected, window, cx);
@@ -392,11 +421,31 @@ impl Shell {
         self.change_panels(window, cx, |cx| Config::change(cx, |settings| settings.code_side = side));
     }
 
+    /// Opens the cheat sheet, or closes it.
+    pub fn toggle_cheat_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What has the focus in there disappears, and with it all shortcuts.
+        if let Some(tab) = self.front()
+            && self.cheat_sheet.read(cx).focus.contains_focused(window, cx)
+        {
+            tab.canvas.focus_handle(cx).focus(window, cx);
+        }
+        self.change_panels(window, cx, |cx| {
+            let config = cx.global_mut::<Config>();
+            config.cheat_sheet = !config.cheat_sheet;
+        });
+    }
+
     /// The code of the selected diagram, or an empty panel if there is none.
     fn code_panel(&self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let diagram = tab.file.read(cx).selected_diagram();
         let shown = diagram.map(|diagram| (diagram.editor.clone(), diagram.erd.problems.first().cloned()));
-        let content = shown.map(|(editor, problem)| code_editor::content(&editor, problem, window, cx));
+        let content = shown.map(|(editor, problem)| {
+            let cheat_sheet = buttons::icon_button("open-cheat-sheet", "book-open", "Cheat sheet", window, cx)
+                .selected(cx.global::<Config>().cheat_sheet)
+                .tooltip(|window, cx| Tooltip::new("Cheat sheet").action(&ToggleCheatSheet, None).build(window, cx))
+                .on_click(cx.listener(|shell, _, window, cx| shell.toggle_cheat_sheet(window, cx)));
+            code_editor::content(&editor, problem, cheat_sheet.into_any_element(), window, cx)
+        });
         floating(div(), cx)
             .left(px(code_span(window, cx).start))
             .top(px(CODE_TOP))
@@ -490,6 +539,7 @@ impl Render for Shell {
         let whole = div()
             .size_full()
             .relative()
+            .key_context(WINDOW)
             .bg(theme.background)
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
@@ -537,9 +587,16 @@ impl Render for Shell {
             .child(self.menu_bar.clone())
             .child(top)
             .child(tab.list.clone())
-            // The last one with buttons, because the Tab key goes no further than the code, where it indents.
-            .child(self.code_panel(tab, window, cx))
-            .child(self.code_edge(window, cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .tab_group()
+                    .tab_index(CODE_PANEL)
+                    .child(self.code_panel(tab, window, cx))
+                    .child(self.code_edge(window, cx)),
+            )
+            .children(cx.global::<Config>().cheat_sheet.then(|| self.cheat_sheet.clone()))
             .child(notifications)
             .children(preferences)
     }
@@ -593,9 +650,30 @@ fn beside_code(window: &Window, cx: &App) -> Range<f32> {
     }
 }
 
-/// The part of the window that no panel covers.
+/// From the left to the right edge of the cheat sheet, and whether the drawing makes room for it.
+fn sheet_span(window: &Window, cx: &App) -> (Range<f32>, bool) {
+    let beside = beside_code(window, cx);
+    let makes_room = beside.end - beside.start - SHEET - EDGE >= LEAST_FREE;
+    // If not even the sheet has room there, it covers a part of the code panel too.
+    let start = match cx.global::<Config>().settings.code_side {
+        Side::Left => beside.start.min(beside.end - SHEET),
+        Side::Right => (beside.end - SHEET).max(beside.start),
+    };
+    (start..start + SHEET, makes_room)
+}
+
+/// The part of the window that no panel covers, unless the cheat sheet has to.
 fn free_area(window: &Window, cx: &App) -> Bounds<f32> {
-    let Range { start, end } = beside_code(window, cx);
+    let Range { mut start, mut end } = beside_code(window, cx);
+    let config = cx.global::<Config>();
+    if config.cheat_sheet
+        && let (sheet, true) = sheet_span(window, cx)
+    {
+        match config.settings.code_side {
+            Side::Left => start = sheet.end + EDGE,
+            Side::Right => end = sheet.start - EDGE,
+        }
+    }
     Bounds::from_corners(point(start, TOP), point(end, window.viewport_size().height.as_f32() - BOTTOM))
 }
 

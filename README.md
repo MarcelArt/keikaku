@@ -6,6 +6,7 @@ A desktop app for drawing diagrams by writing code. You write what your entities
 
 - Entity relationship diagrams, with crow's foot or Chen notation. Other kinds of diagrams come later.
 - Several diagrams in one file, together on one canvas. Drag entities to where you want them, or leave the layout to the app.
+- A cheat sheet beside the code, which shows how to write it by example. Press F1 to open it, and click an example to copy it.
 - Light and dark themes, and [your own](docs/custom-themes.md) if you like.
 - Export as SVG or PNG, and copying as a picture.
 - Opens `.eraserdiagram` files from Eraser.

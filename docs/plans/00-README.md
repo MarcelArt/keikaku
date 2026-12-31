@@ -39,7 +39,7 @@ Each step assumes that the steps it depends on are done and committed. Steps 01 
 | 21 | ✅ Done | [Menu bar](21-menu-bar.md) | File, Edit, View, Diagram and Help hold every command, and the folder button is gone | 18, 20 |
 | 22 | ✅ Done | [The side of the code panel](22-code-panel-side.md) | The View menu puts the code on the left or on the right, and the next start remembers it | 21 |
 | 23 | ✅ Done | [Preferences](23-preferences.md) | A dialog with the side of the code panel, the mode and the background of exports | 22 |
-| 24 | Open | [Cheat sheet](24-cheat-sheet.md) | F1 shows how to write code beside the code panel, and a click copies an example | 22 |
+| 24 | ✅ Done | [Cheat sheet](24-cheat-sheet.md) | F1 shows how to write code beside the code panel, and a click copies an example | 22 |
 
 ## Open decisions
 
